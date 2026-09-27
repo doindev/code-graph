@@ -225,5 +225,5 @@ final class GridResults implements AutoCloseable {
     synchronized void release(String owner,String id){Context c=contexts.get(id);if(c==null)return;if(!c.owner.equals(owner))throw new SecurityException("Grid is not owned by this session.");dispose(c);}
     private void dispose(Context c){c.disposed=true;pages.removeContext(c.id);contexts.remove(c.id);if(c.activeJob!=null)jobs.cancel(c.activeJob);if(!c.busy)c.reservation.close();}
     synchronized void reap(){for(Context c:new ArrayList<>(contexts.values()))if(!alive.test(c.owner))dispose(c);pages.reap();exports.reap();}
-    public synchronized void close(){for(Context c:new ArrayList<>(contexts.values()))dispose(c);pages.close();exports.close();}
+    public synchronized void close(){for(Context c:new ArrayList<>(contexts.values()))ShutdownResources.close("grid context",()->dispose(c));ShutdownResources.close("grid pages",pages);ShutdownResources.close("grid exports",exports);}
 }

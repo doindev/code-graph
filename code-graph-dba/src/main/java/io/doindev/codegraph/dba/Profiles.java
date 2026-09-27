@@ -136,5 +136,5 @@ public final class Profiles implements AutoCloseable {
         while(m.find()){String v=System.getenv(m.group(1));if(v==null)throw new IllegalArgumentException("Unresolved environment placeholder");m.appendReplacement(out,Matcher.quoteReplacement(v));}m.appendTail(out);return out.toString();}
     static String text(JsonNode n,String key,int max){String value=n.path(key).asText("");if(value.isBlank()||value.length()>max)throw new IllegalArgumentException("Missing/oversize "+key);return value;}
     static String nameKey(String name){return java.text.Normalizer.normalize(name.strip(),java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);}
-    @Override public void close() throws IOException {try{lock.release();}finally{lockChannel.close();}}
+    @Override public synchronized void close() throws IOException {try{if(lock.isValid())lock.release();}finally{lockChannel.close();}}
 }

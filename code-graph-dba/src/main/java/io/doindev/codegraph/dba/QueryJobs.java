@@ -132,7 +132,7 @@ final class QueryJobs implements AutoCloseable {
     private synchronized ObjectNode submit(String owner,String connection,Task task,boolean human,boolean autoCommit) {
         reap();if(jobs.size()>=32 || reservedBytes()+JOB_RESERVATION>config.memoryBytes())throw new IllegalArgumentException("DBA result allowance full; close results before submitting more work");
         Job job=new Job(owner,connection);jobs.put(job.id,job);
-        try{workers.execute(()->{if(human)runHuman(job,task,autoCommit);else run(job,task);});}catch(RejectedExecutionException e){jobs.remove(job.id);throw new IllegalArgumentException("DBA queue full");}
+        try{workers.execute(new QueuedTask(()->{if(human)runHuman(job,task,autoCommit);else run(job,task);},()->{job.state="cancelled";job.finished=System.currentTimeMillis();}));}catch(RejectedExecutionException e){jobs.remove(job.id);throw new IllegalArgumentException("DBA queue full");}
         return job.json();
     }
     private void runHuman(Job job,Task task,boolean autoCommit){
@@ -265,7 +265,7 @@ final class QueryJobs implements AutoCloseable {
         if(operation.equals("catalog"))reservation=Math.max(reservation,Math.multiplyExact(2L,compareMetadataBytes));
         reap();if(jobs.size()>=32||reservedBytes()+reservation>config.memoryBytes()){cleanup.run();throw new IllegalArgumentException("DBA allowance full; release completed jobs (native operations reserve 64 MiB including temporary decoding)");}
         Job job=new Job(owner,connection);job.operation=operation;job.overallTimeoutSeconds=timeoutSeconds;job.reservation=reservation;jobs.put(job.id,job);
-        try{workers.execute(()->{
+        try{workers.execute(new QueuedTask(()->{
             job.started=System.currentTimeMillis();job.state="running";job.thread=Thread.currentThread();
             var deadline=operation.isEmpty()?timer.schedule(()->cancel(job,"deadline_exceeded"),timeoutSeconds,TimeUnit.SECONDS):null;
             if(!operation.isEmpty())job.beginActiveBudget(timeoutSeconds);
@@ -274,7 +274,7 @@ final class QueryJobs implements AutoCloseable {
                 if(bytes.length>job.byteLimit)throw new IllegalArgumentException("Setup result too large");job.bytes=bytes.length;job.result=result;job.state="complete";
             }catch(Exception e){job.state=job.cancelled?"cancelled":"failed";job.error=operation.isEmpty()?(job.cancelled?"Cancelled or deadline exceeded; a driver may take time to stop":e instanceof IllegalArgumentException?e.getMessage():"Connection setup failed; check driver, network, credentials and vault availability"):comparisonError(job,e);job.exception=exceptionInfo(e);}
             finally{if(deadline!=null)deadline.cancel(false);if(!operation.isEmpty())job.stopActiveBudget();job.thread=null;Thread.interrupted();try{cleanup.run();}finally{job.reservation=JOB_RESERVATION;job.finished=System.currentTimeMillis();}}
-        });}catch(RejectedExecutionException e){jobs.remove(job.id);cleanup.run();throw new IllegalArgumentException("DBA queue full");}return job.json();
+        },()->{try{cleanup.run();}finally{job.state="cancelled";job.reservation=JOB_RESERVATION;job.finished=System.currentTimeMillis();}}));}catch(RejectedExecutionException e){jobs.remove(job.id);cleanup.run();throw new IllegalArgumentException("DBA queue full");}return job.json();
     }
     private static String comparisonError(Job job,Exception error){
         String context=job.failureContext!=null?job.failureContext:job.progress.isBlank()?(job.operation.equals("connection_test")?"Testing connection":job.operation):job.progress;
@@ -1064,5 +1064,18 @@ final class QueryJobs implements AutoCloseable {
     private long reservedBytes(){return auxiliaryBytes+jobs.values().stream().mapToLong(job->job.reservation).sum();}
     synchronized ObjectNode telemetry(){return Profiles.JSON.createObjectNode().put("memoryBudget",config.memoryBytes()).put("reservedBytes",reservedBytes()).put("retainedResultBytes",jobs.values().stream().mapToLong(j->j.bytes).sum()).put("activeJobs",workers.getActiveCount()).put("queuedJobs",workers.getQueue().size()).put("retainedJobs",jobs.size()).put("concurrency",config.concurrency()).put("heapUsed",Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory()).put("hardProcessLimit",false);}
     private static long safeSize(JsonNode value){try{return Profiles.JSON.writeValueAsBytes(value).length;}catch(Exception ignored){return 0;}}
-    public void close(){synchronized(this){jobs.values().forEach(this::cancel);}workers.shutdownNow();timer.shutdownNow();try{workers.awaitTermination(5,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
+    private static final class QueuedTask implements Runnable {
+        private final java.util.concurrent.atomic.AtomicBoolean claimed=new java.util.concurrent.atomic.AtomicBoolean();
+        private final Runnable task,discard;
+        QueuedTask(Runnable task,Runnable discard){this.task=task;this.discard=discard;}
+        public void run(){if(claimed.compareAndSet(false,true))task.run();}
+        void discard(){if(claimed.compareAndSet(false,true))discard.run();}
+    }
+    public void close(){
+        synchronized(this){jobs.values().forEach(this::cancel);}
+        for(Runnable task:workers.shutdownNow())if(task instanceof QueuedTask queued)ShutdownResources.close("queued job cleanup",queued::discard);
+        try{if(!workers.awaitTermination(5,TimeUnit.SECONDS))System.err.println("code-graph: DBA workers did not stop within 5 seconds; closing owned file handles and pools; a driver may still be stopping");}
+        catch(InterruptedException e){Thread.currentThread().interrupt();}
+        finally{timer.shutdownNow();}
+    }
 }

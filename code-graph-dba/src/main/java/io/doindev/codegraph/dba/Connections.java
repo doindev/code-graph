@@ -13,7 +13,7 @@ import java.util.logging.Logger;
 /** Lazy pools with no minimum idle connections. Credentials are never included in errors. */
 final class Connections implements AutoCloseable {
     private record Pool(HikariDataSource source,JarLoader loader,long opened) implements AutoCloseable {
-        public void close(){source.close();try{loader.loadClass(DriverCleanup.class.getName()).getMethod("deregister").invoke(null);}catch(Exception ignored){}try{loader.close();}catch(IOException ignored){}}
+        public void close(){try{source.close();}finally{try{loader.loadClass(DriverCleanup.class.getName()).getMethod("deregister").invoke(null);}catch(Exception failure){ShutdownResources.failure("deregistering JDBC driver",failure);}ShutdownResources.close("JDBC driver loader",loader);}}
     }
     private final Profiles profiles;
     private final Map<String,Pool> pools=new HashMap<>();
@@ -109,7 +109,7 @@ final class Connections implements AutoCloseable {
     String humanError(String id,Exception error){return profiles.redactError(id,HumanSql.failure(error));}
     synchronized int count(){return pools.size();}
     synchronized void reap(){long now=System.currentTimeMillis();var it=pools.entrySet().iterator();while(it.hasNext()){Pool p=it.next().getValue();if(now-p.opened>300_000&&p.source.getHikariPoolMXBean().getActiveConnections()==0){p.close();it.remove();}}}
-    public synchronized void close(){pools.values().forEach(Pool::close);pools.clear();}
+    public synchronized void close(){for(Pool pool:pools.values())ShutdownResources.close("JDBC pool",pool);pools.clear();}
     static final class JarLoader extends URLClassLoader {
         private final Set<Closeable> resourceStreams=java.util.concurrent.ConcurrentHashMap.newKeySet();
         private final java.util.concurrent.CopyOnWriteArrayList<Class<?>> db2Classes=new java.util.concurrent.CopyOnWriteArrayList<>();

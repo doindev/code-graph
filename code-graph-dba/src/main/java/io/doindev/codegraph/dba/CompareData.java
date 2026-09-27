@@ -13,16 +13,22 @@ import static io.doindev.codegraph.dba.CompareCatalog.*;
 /** Private external-sort snapshots for exact row review. No staging objects are created in either database. */
 final class CompareData implements AutoCloseable {
     static final long LIMIT=128L<<20;static final int CHUNK=4<<20,ROW_LIMIT=1_000_000,LINE_LIMIT=2<<20;
-    static final class Budget {
+    static final class Budget implements AutoCloseable {
+        private final Set<CompareData> active=new HashSet<>();private boolean closed;
+        synchronized void own(CompareData data){if(closed)throw new IllegalStateException("Comparison spool budget closed");active.add(data);}
+        synchronized void forget(CompareData data){active.remove(data);}
+        public void close(){List<CompareData> closing;synchronized(this){if(closed)return;closed=true;closing=List.copyOf(active);}for(CompareData data:closing)ShutdownResources.close("comparison spool",data);}
         private long used;final long maximum;
         Budget(long maximum){this.maximum=maximum;}
-        synchronized void take(long size){if(size>maximum-used)throw new IllegalArgumentException("Comparison data allowance full; close another comparison");used+=size;}
+        synchronized void take(long size){if(closed)throw new IllegalStateException("Comparison spool budget closed");if(size>maximum-used)throw new IllegalArgumentException("Comparison data allowance full; close another comparison");used+=size;}
         synchronized void release(long size){used-=size;}
         synchronized long used(){return used;}
     }
+    final TrackedFiles handles=new TrackedFiles();
     final Path directory;final Budget budget;private long bytes;private int sequence;private boolean closed;
     final Map<String,Table> tables=new LinkedHashMap<>();
-    static final class Table {
+    final class Table {
+        final TrackedFiles handles=CompareData.this.handles;
         final String id;final ObjectNode source,destination;final List<String> columns,key;final boolean keyed;
         Snapshot left,right;Path differences;ObjectNode counts=Profiles.JSON.createObjectNode();
         Table(String id,ObjectNode source,ObjectNode destination,List<String> columns,List<String> key){this.id=id;this.source=source;this.destination=destination;this.columns=columns;this.key=key;keyed=!key.isEmpty();}
@@ -30,9 +36,9 @@ final class CompareData implements AutoCloseable {
     }
     record Snapshot(Path file,long rows,String fingerprint){}
     CompareData(Path root)throws IOException{this(root,new Budget(LIMIT));}
-    CompareData(Path root,Budget budget)throws IOException{this.budget=budget;directory=Files.createTempDirectory(root,"cgraph-compare-data-");Profiles.protect(directory);}
-    synchronized Path path(){return directory.resolve(Integer.toString(sequence++)+".jsonl");}
-    synchronized void add(long size){if(bytes+size>LIMIT)throw new IllegalArgumentException("Comparison data exceeds 128 MiB; narrow the table selection");budget.take(size);bytes+=size;}
+    CompareData(Path root,Budget budget)throws IOException{this.budget=budget;directory=Files.createTempDirectory(root,"cgraph-compare-data-");try{Profiles.protect(directory);budget.own(this);}catch(IOException|RuntimeException failure){try{Files.deleteIfExists(directory);}catch(IOException cleanup){failure.addSuppressed(cleanup);}throw failure;}}
+    synchronized Path path(){if(closed)throw new IllegalStateException("Comparison data closed");return directory.resolve(Integer.toString(sequence++)+".jsonl");}
+    synchronized void add(long size){if(closed)throw new IllegalStateException("Comparison data closed");if(bytes+size>LIMIT)throw new IllegalArgumentException("Comparison data exceeds 128 MiB; narrow the table selection");budget.take(size);bytes+=size;}
     void delete(Path path)throws IOException{long size=Files.exists(path)?Files.size(path):0;Files.deleteIfExists(path);synchronized(this){bytes-=size;budget.release(size);}}
     void line(Writer writer,String value)throws IOException{long length=value.getBytes(StandardCharsets.UTF_8).length+1;if(length>LINE_LIMIT)throw new IllegalArgumentException("A data row exceeds the 2 MiB comparison limit");add(length);writer.write(value);writer.write('\n');}
     Table table(CompareDiff.ObjectDiff object,JsonNode option){
@@ -79,8 +85,8 @@ final class CompareData implements AutoCloseable {
         MessageDigest digest=MessageDigest.getInstance("SHA-256");List<BufferedReader> readers=new ArrayList<>();
         record Head(String line,int reader,String key){}
         PriorityQueue<Head> queue=new PriorityQueue<>(Comparator.comparing(Head::key).thenComparing(Head::line));
-        try(Writer writer=Files.newBufferedWriter(output,StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW)){
-            Profiles.protect(output);for(Path chunk:chunks){BufferedReader reader=Files.newBufferedReader(chunk);readers.add(reader);String line=reader.readLine();if(line!=null)queue.add(new Head(line,readers.size()-1,str(Profiles.JSON.readTree(line),"key")));}
+        try(Writer writer=handles.writer(output)){
+            Profiles.protect(output);for(Path chunk:chunks){BufferedReader reader=handles.reader(chunk);readers.add(reader);String line=reader.readLine();if(line!=null)queue.add(new Head(line,readers.size()-1,str(Profiles.JSON.readTree(line),"key")));}
             String prior=null;while(!queue.isEmpty()){check(job);Head head=queue.remove();if(table.keyed&&head.key.equals(prior))throw new IllegalArgumentException("Matching key is not unique");prior=head.key;
                 line(writer,head.line);digest.update((head.line+"\n").getBytes(StandardCharsets.UTF_8));String next=readers.get(head.reader).readLine();if(next!=null)queue.add(new Head(next,head.reader,str(Profiles.JSON.readTree(next),"key")));}
         }finally{for(Reader reader:readers)reader.close();for(Path chunk:chunks)delete(chunk);}
@@ -88,11 +94,11 @@ final class CompareData implements AutoCloseable {
     }
     private Path chunk(List<String> rows)throws Exception{
         rows.sort(Comparator.comparing(line->{try{return str(Profiles.JSON.readTree(line),"key");}catch(IOException error){throw new IllegalArgumentException(error);}}));Path file=path();
-        try(Writer writer=Files.newBufferedWriter(file,StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW)){Profiles.protect(file);for(String row:rows)line(writer,row);}return file;
+        try(Writer writer=handles.writer(file)){Profiles.protect(file);for(String row:rows)line(writer,row);}return file;
     }
     void compare(QueryJobs.Job job,Table table)throws Exception{
         table.differences=path();for(String status:List.of("source_only","different","destination_only","identical"))table.counts.put(status,0L);
-        try(BufferedReader left=Files.newBufferedReader(table.left.file);BufferedReader right=Files.newBufferedReader(table.right.file);Writer out=Files.newBufferedWriter(table.differences,StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW)){
+        try(BufferedReader left=handles.reader(table.left.file);BufferedReader right=handles.reader(table.right.file);Writer out=handles.writer(table.differences)){
             Profiles.protect(table.differences);JsonNode a=read(left),b=read(right);
             while(a!=null||b!=null){check(job);int order=a==null?1:b==null?-1:str(a,"key").compareTo(str(b,"key"));
                 String status;JsonNode source=null,destination=null;
@@ -107,7 +113,7 @@ final class CompareData implements AutoCloseable {
     ObjectNode page(String id,int offset,int limit,String status)throws Exception{
         Table table=tables.get(id);if(table==null)throw new IllegalArgumentException("Table data was not included in this comparison");
         ObjectNode result=table.summary();ArrayNode rows=result.putArray("rows");int index=0,pageBytes=0;boolean more=false;
-        try(BufferedReader reader=Files.newBufferedReader(table.differences)){JsonNode n;while((n=read(reader))!=null){if(!status.isEmpty()&&!str(n,"status").equals(status))continue;if(index++<offset)continue;JsonNode preview=previewRow(n,2048);int size=Profiles.JSON.writeValueAsBytes(preview).length;if(size>512*1024){preview=previewRow(n,128);size=Profiles.JSON.writeValueAsBytes(preview).length;}if(rows.size()>=limit||pageBytes+size>1<<20){more=true;break;}rows.add(preview);pageBytes+=size;}}
+        try(BufferedReader reader=handles.reader(table.differences)){JsonNode n;while((n=read(reader))!=null){if(!status.isEmpty()&&!str(n,"status").equals(status))continue;if(index++<offset)continue;JsonNode preview=previewRow(n,2048);int size=Profiles.JSON.writeValueAsBytes(preview).length;if(size>512*1024){preview=previewRow(n,128);size=Profiles.JSON.writeValueAsBytes(preview).length;}if(rows.size()>=limit||pageBytes+size>1<<20){more=true;break;}rows.add(preview);pageBytes+=size;}}
         if(more)result.put("nextOffset",offset+rows.size());return result;
     }
     static JsonNode previewRow(JsonNode row,int maximum)throws Exception{
@@ -149,5 +155,13 @@ final class CompareData implements AutoCloseable {
         if(engine.equals("postgresql"))return "E'"+value.replace("\\","\\\\").replace("'","''")+"'";
         return "'"+value.replace("'","''")+"'";
     }
-    @Override public synchronized void close(){if(closed)return;closed=true;try(var paths=Files.newDirectoryStream(directory)){for(Path file:paths)if(file.getParent().equals(directory)&&Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))Files.deleteIfExists(file);}catch(IOException ignored){}try{Files.deleteIfExists(directory);}catch(IOException ignored){}budget.release(bytes);bytes=0;}
+    @Override public synchronized void close(){
+        if(closed)return;closed=true;handles.close();
+        try(var paths=Files.newDirectoryStream(directory)){
+            for(Path file:paths)if(file.getParent().equals(directory)&&Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
+                try{Files.deleteIfExists(file);}catch(IOException failure){ShutdownResources.failure("removing comparison spool file",failure);}
+        }catch(IOException failure){ShutdownResources.failure("listing comparison spool directory",failure);}
+        try{Files.deleteIfExists(directory);}catch(IOException failure){ShutdownResources.failure("removing comparison spool directory",failure);}
+        budget.release(bytes);bytes=0;budget.forget(this);
+    }
 }

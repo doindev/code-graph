@@ -38,7 +38,8 @@ public final class DbaRuntime implements AutoCloseable {
     private final EditorRequests editorRequests;
     private final boolean uiEnabled;
     private final java.util.concurrent.ScheduledExecutorService contextTimer=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("approval-expiry").factory());
-    private final Thread shutdownHook;
+    private final Thread shutdownHook=new Thread(this::close,"dba-shutdown");
+    private final ShutdownResources resources=new ShutdownResources();
     private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
     public DbaRuntime(DbaConfig config)throws IOException {this(config,Vault.system(),true);}
     public DbaRuntime(DbaConfig config,boolean ui)throws IOException {this(config,Vault.system(),ui);}
@@ -46,15 +47,17 @@ public final class DbaRuntime implements AutoCloseable {
     public DbaRuntime(DbaConfig config,Vault vault,boolean ui)throws IOException {this(config,vault,ui,new DesktopApprovals());}
     DbaRuntime(DbaConfig config,Vault vault,boolean ui,ApprovalBroker.Desktop desktop)throws IOException {
         this.config=config;this.uiEnabled=ui;
+        resources.own("DBA expiry timer",ShutdownResources.STOP,()->contextTimer.shutdownNow());
+        try {
         authorization=new AgentAuthorization(config.yolo(),config.directory());
         if(config.yolo())System.err.println(AgentAuthorization.WARNING);
         if(!config.yolo()&&config.approvalMode().equals("browser")&&!ui)throw new IllegalArgumentException("Browser approval mode requires --viz");
         if(!config.yolo()&&config.approvalMode().equals("desktop")&&!desktop.available())throw new IllegalArgumentException("Desktop approval mode requires a usable graphical session");
-        profiles=new Profiles(config.directory(),vault);
-        try{agents=new AgentAccess(profiles.directory(),authorization);agents.bindLegacyNames(profiles);auth=ui?new BrowserAuth(profiles.directory()):null;}catch(IOException e){profiles.close();throw e;}
-        connections=new Connections(profiles);jobs=new QueryJobs(connections,config,this::ownerAlive);
-        grids=new GridResults(jobs,connections,()->this.config,this::ownerAlive);jobs.grids=grids;
-        compare=new DatabaseCompare(profiles,connections,jobs,config.directory(),this::ownerAlive);
+        profiles=resources.own("DBA directory ownership lock",ShutdownResources.OWNERSHIP,new Profiles(config.directory(),vault));
+        agents=new AgentAccess(profiles.directory(),authorization);agents.bindLegacyNames(profiles);auth=resources.own("browser sessions",ShutdownResources.FILES,ui?new BrowserAuth(profiles.directory()):null);
+        connections=resources.own("connections",ShutdownResources.FILES,new Connections(profiles));jobs=resources.own("jobs",ShutdownResources.WORKERS,new QueryJobs(connections,config,this::ownerAlive));
+        grids=resources.own("grids",ShutdownResources.FILES,new GridResults(jobs,connections,()->this.config,this::ownerAlive));jobs.grids=grids;
+        compare=resources.own("compare",ShutdownResources.FILES,new DatabaseCompare(profiles,connections,jobs,config.directory(),this::ownerAlive));
         oracleAdministration=new OracleAdministration(connections,jobs,config.directory());
         relationalAdministration=new RelationalAdministration(connections,jobs);
         gridSettings=new GridSettings(profiles.directory());
@@ -62,29 +65,32 @@ public final class DbaRuntime implements AutoCloseable {
         compareSettings=new CompareSettings(profiles.directory());jobs.comparisonMetadataBytes(compareSettings.bytes());
         mcpSessionSettings=new McpSessionSettings(profiles.directory());
         setup=new ConnectionSetup(profiles,jobs,config.driverDownloads());
-        contexts=new ProjectContexts(profiles,connections,agents);contexts.accounting(jobs);nativeOperations=new NativeOperations(profiles,jobs,contexts);contexts.nativeCatalogs(nativeOperations);
-        migrations=new MigrationPlans();approvals=new ApprovalQueue(contexts,profiles,agents,jobs);approvals.migrations(migrations);jobs.readPermissions=approvals.reads;contexts.readPermissions=approvals.reads;agentRequests=new AgentRequests(profiles,connections,setup,contexts,agents,jobs);var approvalCapacity=new java.util.concurrent.Semaphore(32);approvals.capacity(approvalCapacity);agentRequests.capacity(approvalCapacity);approvals.otherCount(agentRequests::count);agentRequests.otherCount(approvals::count);
+        contexts=resources.own("contexts",ShutdownResources.FILES,new ProjectContexts(profiles,connections,agents));contexts.accounting(jobs);nativeOperations=resources.own("nativeOperations",ShutdownResources.FILES,new NativeOperations(profiles,jobs,contexts));contexts.nativeCatalogs(nativeOperations);
+        migrations=resources.own("migrations",ShutdownResources.FILES,new MigrationPlans());approvals=resources.own("approvals",ShutdownResources.STOP,new ApprovalQueue(contexts,profiles,agents,jobs));approvals.migrations(migrations);jobs.readPermissions=approvals.reads;contexts.readPermissions=approvals.reads;agentRequests=resources.own("agentRequests",ShutdownResources.STOP,new AgentRequests(profiles,connections,setup,contexts,agents,jobs));var approvalCapacity=new java.util.concurrent.Semaphore(32);approvals.capacity(approvalCapacity);agentRequests.capacity(approvalCapacity);approvals.otherCount(agentRequests::count);agentRequests.otherCount(approvals::count);
         approvals.approvalTimeout(approvalSettings::timeoutSeconds);agentRequests.approvalTimeout(approvalSettings::timeoutSeconds);
         authorization.sessions(approvals.reusable.sessions);
         agentRequests.sessions(approvals.reusable.sessions);
         agentRequests.nativeOperations(nativeOperations);
-        editorPairings=ui?new EditorPairings(auth,(session,principal)->approvals.reusable.sessions.alive(session,principal)):null;
-        editorRequests=ui?new EditorRequests(auth,editorPairings,(session,principal)->agentAlive(principal)&&approvals.reusable.sessions.alive(session,principal),desktop::available,desktop::browse,id->agents.agent(id).path("name").asText(),config.directory()):null;
-        broker=new ApprovalBroker(config.yolo()?"none":config.approvalMode(),ui,new ApprovalBroker.Requests(){
+        editorPairings=resources.own("editor pairings",ShutdownResources.STOP,ui?new EditorPairings(auth,(session,principal)->approvals.reusable.sessions.alive(session,principal)):null);
+        editorRequests=resources.own("editor requests",ShutdownResources.STOP,ui?new EditorRequests(auth,editorPairings,(session,principal)->agentAlive(principal)&&approvals.reusable.sessions.alive(session,principal),desktop::available,desktop::browse,id->agents.agent(id).path("name").asText(),config.directory()):null);
+        broker=resources.own("approval broker",ShutdownResources.STOP,new ApprovalBroker(config.yolo()?"none":config.approvalMode(),ui,new ApprovalBroker.Requests(){
             public JsonNode list(){return approvalList();}
             public JsonNode decide(String reviewer,String id,String action,boolean acknowledged,JsonNode options){return editorRequests!=null&&editorRequests.has(id)?editorRequests.decide(id,action):agentRequests.has(id)?agentRequests.decide(reviewer,id,action,acknowledged,options):approvals.decide(reviewer,id,action,acknowledged,options);}
-        },desktop,this::ownerAlive);
+        },desktop,this::ownerAlive));
         if(editorRequests!=null){editorRequests.configure(approvalCapacity,broker::wake);editorRequests.approvalTimeout(approvalSettings::timeoutSeconds);}
-        reviewServer=new ApprovalReviewServer(this,broker,config.directory());
+        reviewServer=resources.own("reviewServer",ShutdownResources.STOP,new ApprovalReviewServer(this,broker,config.directory()));
         broker.detailed(id->{if(uiEnabled&&browserAddress!=null)return new ApprovalBroker.Handoff(browserAddress.resolve("/dba#approval="+id),"");return reviewServer.open(id);});
         approvals.onPending(broker::published);agentRequests.onPending(broker::published);
         profiles.onAuthorizationChange(id->{approvals.reusable.invalidateConnection(id);nativeOperations.invalidate(id);});contexts.onAuthorizationChange(approvals.reusable::invalidateBinding);
         contextTimer.scheduleWithFixedDelay(()->{try{approvals.tick();agentRequests.tick();nativeOperations.reap();grids.reap();compare.reap();if(editorPairings!=null)editorPairings.reap();if(editorRequests!=null)editorRequests.reap();}catch(Exception ignored){}},1,1,java.util.concurrent.TimeUnit.SECONDS);
-        shutdownHook=new Thread(this::close,"dba-shutdown");Runtime.getRuntime().addShutdownHook(shutdownHook);
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
+        } catch(IOException|RuntimeException|Error failure){
+            ShutdownResources.failure("DBA startup",failure);resources.close();throw failure;
+        }
     }
     private volatile java.net.URI browserAddress;
     public void browserAddress(java.net.URI address){browserAddress=address;broker.browserUri(address);if(editorRequests!=null)editorRequests.address(address);}
-    private boolean ownerAlive(String owner){return agents.alive(owner)||(auth!=null&&auth.alive(owner))||(agentRequests!=null&&agentRequests.alive(owner))||(reviewServer!=null&&reviewServer.alive(owner));}
+    private boolean ownerAlive(String owner){return !closed.get()&&(agents.alive(owner)||(auth!=null&&auth.alive(owner))||(agentRequests!=null&&agentRequests.alive(owner))||(reviewServer!=null&&reviewServer.alive(owner)));}
     private ArrayNode approvalList(){ArrayNode all=Profiles.JSON.createArrayNode();approvals.list().forEach(all::add);agentRequests.list().forEach(all::add);if(editorRequests!=null)editorRequests.pending().forEach(all::add);return all;}
     void handleReview(HttpExchange x,BrowserAuth reviewAuth,String scope)throws IOException {handle(x,reviewAuth,scope);}
     public void attachProjectContext(ProjectContextHost host){contexts.attach(host);}
@@ -94,6 +100,7 @@ public final class DbaRuntime implements AutoCloseable {
     public void handle(HttpExchange x)throws IOException {handle(x,auth,null);}
     private void handle(HttpExchange x,BrowserAuth auth,String scope)throws IOException {
         try{
+            if(closed.get()){json(x,503,Map.of("error","DBA runtime is shutting down"));return;}
             if(auth==null){json(x,404,Map.of("error","DBA UI is disabled"));return;}
             BrowserAuth.local(x);
             x.getResponseHeaders().set("Cache-Control","no-store");
@@ -419,6 +426,7 @@ public final class DbaRuntime implements AutoCloseable {
     private final TemplateDiscovery templateDiscovery = new TemplateDiscovery();
     private final WorkspaceDiscovery workspaceDiscovery = new WorkspaceDiscovery();
     public JsonNode agentCall(String principal,String mcpSession,String operation,JsonNode args){
+        if(closed.get())throw new IllegalStateException("DBA runtime is shutting down");
         if(!agentAlive(principal))throw new SecurityException("Agent revoked");
         if(args==null||!args.isObject()||args.toString().length()>65_536)throw new IllegalArgumentException("Bounded JSON object required");
         authorization.requireSession(principal,mcpSession);
@@ -753,5 +761,9 @@ public final class DbaRuntime implements AutoCloseable {
         Map<String,String> result=new HashMap<>();String raw=x.getRequestURI().getRawQuery();if(raw==null)return result;if(raw.length()>512)throw new IllegalArgumentException("Query too long");
         for(String item:raw.split("&")){String[] parts=item.split("=",2);if(parts.length==2)result.put(java.net.URLDecoder.decode(parts[0],StandardCharsets.UTF_8),java.net.URLDecoder.decode(parts[1],StandardCharsets.UTF_8));}return result;
     }
-    @Override public void close(){if(!closed.compareAndSet(false,true))return;contextTimer.shutdownNow();broker.close();reviewServer.close();if(editorRequests!=null)editorRequests.close();if(editorPairings!=null)editorPairings.close();agentRequests.close();approvals.close();migrations.close();contexts.close();compare.close();grids.close();jobs.close();nativeOperations.close();connections.close();if(auth!=null)auth.close();try{profiles.close();}catch(IOException ignored){}if(Thread.currentThread()!=shutdownHook)try{Runtime.getRuntime().removeShutdownHook(shutdownHook);}catch(IllegalStateException ignored){}}
+    @Override public void close(){
+        if(!closed.compareAndSet(false,true))return;
+        resources.close();
+        if(Thread.currentThread()!=shutdownHook)try{Runtime.getRuntime().removeShutdownHook(shutdownHook);}catch(IllegalStateException ignored){}
+    }
 }

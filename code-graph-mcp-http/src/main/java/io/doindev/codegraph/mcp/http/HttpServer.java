@@ -43,6 +43,8 @@ public final class HttpServer implements AutoCloseable {
     private final VizServer viz;
     private final WorkspaceTools registry;
     private io.doindev.codegraph.dba.DbaRuntime dba;
+    private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
+    private final Thread shutdownHook=new Thread(this::close,"code-graph-http-shutdown");
 
     private HttpServer(Server jetty, ServerConnector connector, CodeGraphMcpServer mcp,
                        Workspace workspace, VizServer viz, WorkspaceTools registry) {
@@ -172,24 +174,16 @@ public final class HttpServer implements AutoCloseable {
             System.err.println("code-graph-http: project idle TTL " + projectTtl);
             HttpServer result = new HttpServer(jetty, connector, mcp, workspace, viz, registry);
             result.dba = dba;
+            Runtime.getRuntime().addShutdownHook(result.shutdownHook);
             return result;
         } catch (Exception e) {
-            if (dba != null) dba.close();
-            if (jetty != null) {
-                try {
-                    jetty.stop();
-                } catch (Exception ignored) {
-                    // best-effort cleanup
-                }
-            }
-            if (mcp != null) {
-                mcp.close();
-            }
-            if (viz != null) {
-                viz.close();
-            }
-            registry.close();
-            workspace.close();
+            io.doindev.codegraph.dba.ShutdownResources.failure("HTTP startup",e);
+            io.doindev.codegraph.dba.ShutdownResources.close("DBA runtime",dba);
+            if(jetty!=null){Server failed=jetty;io.doindev.codegraph.dba.ShutdownResources.close("HTTP listener",failed::stop);}
+            io.doindev.codegraph.dba.ShutdownResources.close("MCP server",mcp);
+            io.doindev.codegraph.dba.ShutdownResources.close("visualization server",viz);
+            io.doindev.codegraph.dba.ShutdownResources.close("project registry",registry);
+            io.doindev.codegraph.dba.ShutdownResources.close("workspace",workspace);
             throw e;
         }
     }
@@ -214,17 +208,16 @@ public final class HttpServer implements AutoCloseable {
 
     @Override
     public void close() {
-        if (dba != null) dba.close();
-        try {
-            jetty.stop();
-        } catch (Exception e) {
-            System.err.println("code-graph-http: error stopping Jetty: " + e.getMessage());
-        }
-        mcp.close();
-        if (viz != null) {
-            viz.close();
-        }
-        registry.close();
-        workspace.close();
+        if(!closed.compareAndSet(false,true))return;
+        // Stop admission before releasing DBA artifacts, pools and ownership locks.
+        io.doindev.codegraph.dba.ShutdownResources.close("HTTP connector",()->connector.shutdown());
+        io.doindev.codegraph.dba.ShutdownResources.close("DBA runtime",dba);
+        io.doindev.codegraph.dba.ShutdownResources.close("HTTP listener",jetty::stop);
+        io.doindev.codegraph.dba.ShutdownResources.close("MCP server",mcp);
+        io.doindev.codegraph.dba.ShutdownResources.close("visualization server",viz);
+        io.doindev.codegraph.dba.ShutdownResources.close("project registry",registry);
+        io.doindev.codegraph.dba.ShutdownResources.close("workspace",workspace);
+        if(Thread.currentThread()!=shutdownHook)try{Runtime.getRuntime().removeShutdownHook(shutdownHook);}catch(IllegalStateException ignored){}
+        System.err.println("code-graph-http: shutdown cleanup finished");
     }
 }

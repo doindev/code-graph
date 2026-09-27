@@ -17,6 +17,9 @@ final class GridExports implements AutoCloseable {
     private final GridResults grids;
     private final Path directory;
     private final Map<String,Artifact> files=new LinkedHashMap<>();
+    private final TrackedFiles handles=new TrackedFiles();
+    private boolean closed;
+    private final Set<Path> activePaths=new HashSet<>();
     private long reserved;
     private record Artifact(String id,String owner,String job,Path path,String format,long bytes,long expires){}
     GridExports(GridResults grids)throws IOException{
@@ -27,7 +30,7 @@ final class GridExports implements AutoCloseable {
             if(owned(p)&&!Files.isSymbolicLink(p)&&Files.isRegularFile(p)&&Files.getLastModifiedTime(p).toMillis()<System.currentTimeMillis()-TTL)Files.deleteIfExists(p);}
     }
     private boolean owned(Path p){return p.getParent().equals(directory)&&p.getFileName().toString().matches("cgraph-grid-[0-9a-f-]{36}\\.(part|csv|txt|xlsx|sql)");}
-    private synchronized void reserve(){if(reserved+FILE_LIMIT>TOTAL_LIMIT)throw new IllegalArgumentException("Export disk allowance full (128 MiB). Finish downloads or wait for expiry.");reserved+=FILE_LIMIT;}
+    private synchronized void reserve(){if(closed)throw new IllegalStateException("Exports are closed");if(reserved+FILE_LIMIT>TOTAL_LIMIT)throw new IllegalArgumentException("Export disk allowance full (128 MiB). Finish downloads or wait for expiry.");reserved+=FILE_LIMIT;}
     synchronized ObjectNode telemetry(){return Profiles.JSON.createObjectNode().put("retainedFiles",files.size()).put("reservedDiskBytes",reserved).put("maximumDiskBytes",TOTAL_LIMIT).put("maximumFileBytes",FILE_LIMIT);}
     ObjectNode create(GridResults.Context context,QueryJobs.Job job,Connection c,JsonNode request)throws Exception {
         String format=request.path("format").asText(),scope=request.path("scope").asText();
@@ -48,7 +51,8 @@ final class GridExports implements AutoCloseable {
         }
         reserve();String id=UUID.randomUUID().toString();Path partial=directory.resolve("cgraph-grid-"+id+".part"),complete=directory.resolve("cgraph-grid-"+id+"."+format);boolean published=false;int count=0;
         try{
-            try(OutputStream file=Files.newOutputStream(partial,StandardOpenOption.CREATE_NEW);BoundedStream bounded=new BoundedStream(file,FILE_LIMIT);
+            synchronized(this){if(closed)throw new IOException("Exports are closed");activePaths.add(partial);activePaths.add(complete);}
+            try(OutputStream file=handles.output(partial,StandardOpenOption.CREATE_NEW);BoundedStream bounded=new BoundedStream(file,FILE_LIMIT);
                 RowWriter writer=new RowWriter(bounded,format,labels,types,request.path("spreadsheetSafe").asBoolean(true),
                         context.relation==null?"":context.relation.qualified,names,context.relation==null?"":context.relation.engine)){
                 Profiles.protect(partial);
@@ -69,10 +73,10 @@ final class GridExports implements AutoCloseable {
                     JsonNode row=context.result.path("rows").get(i);var values=new ArrayList<String>();for(int index:indices)values.add(row.get(index).isNull()?null:row.get(index).asText());writer.row(values);
                 }
             }
-            grids.check(context,job);c.rollback();Files.move(partial,complete,StandardCopyOption.ATOMIC_MOVE);long size=Files.size(complete);
-            synchronized(this){files.put(id,new Artifact(id,context.owner,job.id,complete,format,size,System.currentTimeMillis()+TTL));}published=true;
+            grids.check(context,job);c.rollback();long size;
+            synchronized(this){if(closed)throw new IOException("Exports are closed");Files.move(partial,complete,StandardCopyOption.ATOMIC_MOVE);size=Files.size(complete);files.put(id,new Artifact(id,context.owner,job.id,complete,format,size,System.currentTimeMillis()+TTL));}published=true;
             return Profiles.JSON.createObjectNode().put("exportId",id).put("format",format).put("rows",count).put("bytes",size).put("previewOnly",!scope.equals("query")&&context.result.path("cellsTruncated").asBoolean()).put("expiresInSeconds",600);
-        }finally{if(!published){Files.deleteIfExists(partial);Files.deleteIfExists(complete);synchronized(this){reserved-=FILE_LIMIT;}}}
+        }finally{try{if(!published){Files.deleteIfExists(partial);Files.deleteIfExists(complete);}}finally{synchronized(this){activePaths.remove(partial);activePaths.remove(complete);if(!published)reserved-=FILE_LIMIT;}}}
     }
     // Stream each value with a separate bounded cell allowance; fail rather than silently truncate exports.
     static String cell(ResultSet rs,int column)throws Exception{
@@ -85,16 +89,20 @@ final class GridExports implements AutoCloseable {
         try(Reader reader=rs.getCharacterStream(column)){if(reader==null)return null;StringBuilder out=new StringBuilder();char[] chars=new char[4096];int n;while((n=reader.read(chars))!=-1){if(out.length()+n>1<<20)throw new IllegalArgumentException("Export cell exceeds 1 MiB.");out.append(chars,0,n);}return out.toString();}
     }
     void download(String owner,String id,HttpExchange exchange)throws Exception{
-        Artifact item;synchronized(this){item=files.get(id);if(item==null||!item.owner.equals(owner)||!grids.alive.test(owner)||item.expires<System.currentTimeMillis())throw new SecurityException("Export is unavailable or belongs to another session.");files.remove(id);}
+        Artifact item;synchronized(this){item=files.get(id);if(closed||item==null||!item.owner.equals(owner)||!grids.alive.test(owner)||item.expires<System.currentTimeMillis())throw new SecurityException("Export is unavailable or belongs to another session.");files.remove(id);activePaths.add(item.path);}
         try{exchange.getResponseHeaders().set("Content-Type",item.format.equals("xlsx")?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"text/plain; charset=utf-8");
             exchange.getResponseHeaders().set("Content-Disposition","attachment; filename=\"result."+item.format+"\"");exchange.getResponseHeaders().set("Cache-Control","no-store");exchange.sendResponseHeaders(200,item.bytes);
-            try(InputStream in=Files.newInputStream(item.path);OutputStream out=exchange.getResponseBody()){byte[] buffer=new byte[16384];int n;while((n=in.read(buffer))!=-1){if(!grids.alive.test(owner))throw new IOException("Session expired");out.write(buffer,0,n);}}
-        }finally{Files.deleteIfExists(item.path);synchronized(this){reserved-=FILE_LIMIT;}}
+            try(InputStream in=handles.input(item.path);OutputStream out=exchange.getResponseBody()){byte[] buffer=new byte[16384];int n;while((n=in.read(buffer))!=-1){if(!grids.alive.test(owner))throw new IOException("Session expired");out.write(buffer,0,n);}}
+        }finally{try{Files.deleteIfExists(item.path);}finally{synchronized(this){activePaths.remove(item.path);reserved-=FILE_LIMIT;}}}
     }
     synchronized void remove(String owner,String id)throws IOException{Artifact a=files.get(id);if(a==null)return;if(!a.owner.equals(owner))throw new SecurityException("Export is not owned by this session.");Files.deleteIfExists(a.path);files.remove(id);reserved-=FILE_LIMIT;}
     synchronized void reap(){for(Artifact a:new ArrayList<>(files.values()))if(a.expires<System.currentTimeMillis()||!grids.alive.test(a.owner))try{remove(a.owner,a.id);}catch(IOException ignored){}}
     synchronized void cancelled(String job){for(Artifact a:new ArrayList<>(files.values()))if(a.job.equals(job))try{remove(a.owner,a.id);}catch(IOException ignored){}}
-    public synchronized void close(){for(Artifact a:new ArrayList<>(files.values()))try{remove(a.owner,a.id);}catch(IOException ignored){}}
+    public synchronized void close(){
+        if(closed)return;closed=true;handles.close();
+        for(Artifact a:new ArrayList<>(files.values()))try{remove(a.owner,a.id);}catch(IOException failure){ShutdownResources.failure("removing grid export",failure);}
+        for(Path path:activePaths)try{Files.deleteIfExists(path);}catch(IOException failure){ShutdownResources.failure("removing active grid export",failure);}
+    }
     static final class BoundedStream extends FilterOutputStream{
         final long limit;long size;BoundedStream(OutputStream out,long limit){super(out);this.limit=limit;}
         public void write(int b)throws IOException{if(++size>limit)throw new IOException("Export exceeds 64 MiB.");out.write(b);}

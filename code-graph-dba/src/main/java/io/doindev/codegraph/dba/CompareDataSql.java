@@ -31,7 +31,7 @@ final class CompareDataSql {
             String cols=names(plan.engine,rows.columns);
             out.write("-- Captured rows: "+CompareSql.comment(str(choice.source(),"name"))+" ("+rows.left.rows()+")\n");
             out.write("CREATE "+(plan.engine.equals("h2")?"LOCAL ":plan.engine.equals("oracle")?"GLOBAL ":"")+"TEMPORARY TABLE "+stage+(plan.engine.equals("postgresql")?" ON COMMIT DROP":plan.engine.equals("oracle")?" ON COMMIT PRESERVE ROWS":"")+" AS SELECT "+cols+" FROM "+plan.target(choice.source())+" WHERE 1=0;\n");
-            try(BufferedReader reader=Files.newBufferedReader(rows.left.file())){JsonNode row;while((row=CompareData.read(reader))!=null){check(job);if(plan.engine.equals("oracle")){OracleCompareData.insert(job,out,stage,rows.columns,row.path("values"));continue;}List<String> values=new ArrayList<>();row.path("values").forEach(v->values.add(str(v,"sql")));out.write("INSERT INTO "+stage+" ("+cols+") VALUES ("+String.join(", ",values)+");\n");}}
+            try(BufferedReader reader=rows.handles.reader(rows.left.file())){JsonNode row;while((row=CompareData.read(reader))!=null){check(job);if(plan.engine.equals("oracle")){OracleCompareData.insert(job,out,stage,rows.columns,row.path("values"));continue;}List<String> values=new ArrayList<>();row.path("values").forEach(v->values.add(str(v,"sql")));out.write("INSERT INTO "+stage+" ("+cols+") VALUES ("+String.join(", ",values)+");\n");}}
         }
         List<String> restoreOracleKeys=new ArrayList<>();
         if(plan.engine.equals("oracle"))for(CompareSql.Choice choice:ordered){
@@ -76,7 +76,7 @@ final class CompareDataSql {
             List<String> columns=new ArrayList<>();index.path("columns").forEach(n->columns.add(n.asText()));if(!columns.equals(rows.key))alternate.addAll(columns);}
         if(alternate.isEmpty())return;
         if(rows.counts.path("source_only").asLong()>0&&(mode.equals("insert")&&rows.right.rows()>0||mode.equals("upsert")&&rows.counts.path("destination_only").asLong()>0))throw new IllegalArgumentException("Retained rows may conflict with alternate unique keys; choose Replace all or a separately verified transition");
-        try(BufferedReader reader=Files.newBufferedReader(rows.differences)){JsonNode row;while((row=CompareData.read(reader))!=null)if(str(row,"status").equals("different"))
+        try(BufferedReader reader=rows.handles.reader(rows.differences)){JsonNode row;while((row=CompareData.read(reader))!=null)if(str(row,"status").equals("different"))
             for(String column:alternate){int i=rows.columns.indexOf(column);if(i>=0&&!row.path("source").path(i).equals(row.path("destination").path(i)))throw new IllegalArgumentException("Updating alternate unique key "+column+" needs Replace all or a dedicated transition adapter");}}
     }
     static void ensureSequences(CompareSql.Plan plan,CompareSql.Choice table,CompareData.Table rows)throws Exception{
@@ -87,7 +87,7 @@ final class CompareDataSql {
             boolean h2Identity=plan.engine.equals("h2")&&!str(column,"identity").isEmpty();if(sequences.isEmpty()&&!h2Identity){
                 if(plan.engine.equals("postgresql")&&(!str(column,"identity").isEmpty()||str(column,"default").contains("nextval(")))throw new IllegalArgumentException("Select and enable safe value synchronization for the generator of "+name);continue;}
             JsonNode options=h2Identity?column.path("identityOptions"):sequences.getFirst().source().path("fields");BigInteger step=CompareSql.integer(str(options,"increment"));BigInteger extreme=null;
-            for(CompareData.Snapshot snapshot:List.of(rows.left,rows.right))try(BufferedReader reader=Files.newBufferedReader(snapshot.file())){JsonNode row;while((row=CompareData.read(reader))!=null){JsonNode value=row.path("values").path(rows.columns.indexOf(name)).path("value");if(value.isNull()||value.isMissingNode())continue;BigInteger v=new BigInteger(value.asText());if(extreme==null||step.signum()>0&&v.compareTo(extreme)>0||step.signum()<0&&v.compareTo(extreme)<0)extreme=v;}}
+            for(CompareData.Snapshot snapshot:List.of(rows.left,rows.right))try(BufferedReader reader=rows.handles.reader(snapshot.file())){JsonNode row;while((row=CompareData.read(reader))!=null){JsonNode value=row.path("values").path(rows.columns.indexOf(name)).path("value");if(value.isNull()||value.isMissingNode())continue;BigInteger v=new BigInteger(value.asText());if(extreme==null||step.signum()>0&&v.compareTo(extreme)>0||step.signum()<0&&v.compareTo(extreme)<0)extreme=v;}}
             if(extreme==null)continue;
             if(h2Identity){
                 if(!table.options().path("syncIdentity").asBoolean())throw new IllegalArgumentException("Enable identity value synchronization for "+str(table.source(),"name"));

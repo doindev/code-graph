@@ -15,6 +15,7 @@ final class CompareArtifacts implements AutoCloseable {
     final Path directory;
     private final Predicate<String> alive;
     private final Map<String,Artifact> files=new HashMap<>();
+    private final TrackedFiles handles=new TrackedFiles();
     private long reserved;
     private boolean closed;
     private static final class Artifact {
@@ -26,7 +27,7 @@ final class CompareArtifacts implements AutoCloseable {
     final class Draft implements AutoCloseable {
         final Artifact artifact;final Writer writer;private final GridExports.BoundedStream stream;
         boolean finished;
-        Draft(Artifact artifact)throws IOException{this.artifact=artifact;stream=new GridExports.BoundedStream(Files.newOutputStream(artifact.partial,StandardOpenOption.CREATE_NEW),FILE_LIMIT);try{Profiles.protect(artifact.partial);}catch(IOException|RuntimeException failure){stream.close();throw failure;}writer=new BufferedWriter(new OutputStreamWriter(stream,StandardCharsets.UTF_8));}
+        Draft(Artifact artifact)throws IOException{this.artifact=artifact;stream=new GridExports.BoundedStream(handles.output(artifact.partial,StandardOpenOption.CREATE_NEW),FILE_LIMIT);try{Profiles.protect(artifact.partial);}catch(IOException|RuntimeException failure){stream.close();throw failure;}writer=new BufferedWriter(new OutputStreamWriter(stream,StandardCharsets.UTF_8));}
         ObjectNode publish()throws IOException{
             writer.close();synchronized(CompareArtifacts.this){
                 artifact.writing=false;
@@ -48,17 +49,17 @@ final class CompareArtifacts implements AutoCloseable {
         Artifact a=new Artifact(directory,owner,comparison);files.put(a.id,a);reserved+=FILE_LIMIT;
         try{return new Draft(a);}catch(IOException failure){a.writing=false;a.disposed=true;delete(a);throw failure;}
     }
-    private synchronized Artifact acquire(String owner,String id){Artifact a=files.get(id);if(a==null||!a.owner.equals(owner)||!a.ready||a.disposed||a.expires<System.currentTimeMillis()||!alive.test(owner))throw new SecurityException("Script expired, was discarded, or belongs to another session");a.readers++;return a;}
-    private synchronized void release(Artifact a)throws IOException{a.readers--;if(a.disposed)delete(a);}
+    private synchronized Artifact acquire(String owner,String id){Artifact a=files.get(id);if(closed||a==null||!a.owner.equals(owner)||!a.ready||a.disposed||a.expires<System.currentTimeMillis()||!alive.test(owner))throw new SecurityException("Script expired, was discarded, or belongs to another session");a.readers++;return a;}
+    private synchronized void release(Artifact a)throws IOException{a.readers=Math.max(0,a.readers-1);if(a.disposed)delete(a);}
     ObjectNode preview(String owner,String id)throws IOException{
-        Artifact a=acquire(owner,id);try(InputStream in=Files.newInputStream(a.complete)){
+        Artifact a=acquire(owner,id);try(InputStream in=handles.input(a.complete)){
             byte[] bytes=in.readNBytes(PREVIEW_LIMIT);int end=bytes.length;
             if(a.bytes>end&&end>0){int start=end-1;while(start>=0&&(bytes[start]&0xc0)==0x80)start--;if(start>=0){int first=bytes[start]&255;int required=first<128?1:first<224?2:first<240?3:4;if(end-start<required)end=start;}}
             return describe(a).put("sql",new String(bytes,0,end,StandardCharsets.UTF_8)).put("previewTruncated",a.bytes>end);
         }finally{release(a);}
     }
     void download(String owner,String id,HttpExchange x)throws IOException{
-        Artifact a=acquire(owner,id);try(InputStream in=Files.newInputStream(a.complete)){
+        Artifact a=acquire(owner,id);try(InputStream in=handles.input(a.complete)){
             x.getResponseHeaders().set("Content-Type","text/plain; charset=utf-8");x.getResponseHeaders().set("Content-Disposition","attachment; filename=\"database-compare.sql\"");x.getResponseHeaders().set("Cache-Control","no-store");x.sendResponseHeaders(200,a.bytes);
             byte[] buffer=new byte[16384];int count;while((count=in.read(buffer))!=-1){synchronized(this){if(a.disposed||!alive.test(owner))throw new IOException("Comparison closed");}x.getResponseBody().write(buffer,0,count);}
         }finally{release(a);}
@@ -69,5 +70,8 @@ final class CompareArtifacts implements AutoCloseable {
     synchronized void reap(){for(Artifact a:new ArrayList<>(files.values()))if(a.disposed||!alive.test(a.owner)||a.ready&&a.expires<System.currentTimeMillis()){a.disposed=true;try{delete(a);}catch(IOException ignored){}}}
     synchronized ObjectNode telemetry(){return Profiles.JSON.createObjectNode().put("retainedFiles",files.size()).put("reservedDiskBytes",reserved).put("maximumDiskBytes",TOTAL_LIMIT).put("maximumFileBytes",FILE_LIMIT);}
     private ObjectNode describe(Artifact a){return Profiles.JSON.createObjectNode().put("artifactId",a.id).put("bytes",a.bytes).put("expiresAt",a.expires).put("complete",true);}
-    @Override public synchronized void close(){closed=true;for(Artifact a:new ArrayList<>(files.values())){a.disposed=true;try{delete(a);}catch(IOException ignored){}}}
+    @Override public synchronized void close(){
+        if(closed)return;closed=true;handles.close();
+        for(Artifact a:new ArrayList<>(files.values())){a.disposed=true;a.writing=false;a.readers=0;try{delete(a);}catch(IOException failure){ShutdownResources.failure("removing comparison export",failure);}}
+    }
 }

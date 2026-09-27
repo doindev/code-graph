@@ -214,5 +214,5 @@ final class DatabaseCompare implements AutoCloseable {
     private void cleanup(Comparison c){comparisons.remove(c.id);if(c.data!=null)c.data.close();c.lease.close();artifacts.discard(c.owner,c.id);}
     synchronized void reap(){long now=System.currentTimeMillis();receipts.values().removeIf(r->r.expires<now||!alive.test(r.owner));for(Comparison c:new ArrayList<>(comparisons.values()))if(!alive.test(c.owner)||!c.busy&&c.expires<now)remove(c.owner,c.id);artifacts.reap();}
     synchronized ObjectNode telemetry(){ObjectNode n=artifacts.telemetry();return n.put("comparisons",comparisons.size()).put("dataDiskAllowance",dataBudget.maximum).put("dataDiskBytes",dataBudget.used());}
-    @Override public synchronized void close(){closed=true;receipts.clear();for(Comparison c:new ArrayList<>(comparisons.values()))remove(c.owner,c.id);artifacts.close();}
+    @Override public synchronized void close(){if(closed)return;closed=true;receipts.clear();for(Comparison c:new ArrayList<>(comparisons.values()))ShutdownResources.close("comparison",()->remove(c.owner,c.id));ShutdownResources.close("comparison spool budget",dataBudget);ShutdownResources.close("comparison exports",artifacts);}
 }

@@ -43,6 +43,9 @@ schema tools or SQL permissions; the full native administration plan remains inc
 - Overlap protection prevents indexing the DBA data directory or its ancestors/descendants,
   including subsequent project onboarding. Configuration must not be stored in indexed roots.
 
+See [startup diagnostics and shutdown cleanup](dba-shutdown.md) for resource release,
+restart behavior, and the recorded export-directory access failure.
+
 ## Start explicitly
 
 Build the runtime first; no server is started by this build:
