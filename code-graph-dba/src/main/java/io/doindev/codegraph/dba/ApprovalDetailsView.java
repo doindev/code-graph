@@ -20,6 +20,7 @@ final class ApprovalDetailsView extends JPanel {
     private final JEditorPane details = new JEditorPane();
     private final JLabel zoom = new JLabel();
     private int fontSize = DEFAULT_SIZE;
+    private java.util.function.IntConsumer zoomListener = size -> {};
 
     ApprovalDetailsView(String html) {
         super(new BorderLayout(0, 6));
@@ -94,9 +95,13 @@ final class ApprovalDetailsView extends JPanel {
         // without replacing the document, losing its selection, or changing its exact contents.
         details.setFont(details.getFont().deriveFont((float) fontSize));
         updateZoomLabel();
+        zoomListener.accept(fontSize);
         revalidate();
         repaint();
     }
+
+    /** Lets the SQL summary follow the same Ctrl +/- zoom. */
+    void onZoom(java.util.function.IntConsumer listener) { zoomListener = listener; }
 
     private void updateZoomLabel() {
         zoom.setText(Math.round(fontSize * 100f / DEFAULT_SIZE) + "% · Ctrl + / − · Ctrl 0 to reset");

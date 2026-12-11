@@ -70,76 +70,8 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                 // so switching applications can dismiss the dimmer without losing the prompt.
                 card=new JDialog((Window)null,"Code Graph approval",Dialog.ModalityType.APPLICATION_MODAL,config);
                 card.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);card.setResizable(true);card.setFocusCycleRoot(true);
-                JPanel body=new JPanel(new BorderLayout(0,14));body.setBackground(new Color(32,39,53));body.setBorder(new EmptyBorder(14,20,16,20));ApprovalTitleBar.install(card,body);
-                JPanel heading=new JPanel(new BorderLayout(10,0));heading.setOpaque(false);
-                JLabel icon=new JLabel("◇");icon.setForeground(new Color(99,179,237));icon.setFont(icon.getFont().deriveFont(34f));icon.getAccessibleContext().setAccessibleName("Code Graph application");heading.add(icon,BorderLayout.WEST);
-                boolean summary=r.has("sql");
-                JLabel title=new JLabel(summary?"Approve this database request?":"Code Graph · Approval required");title.setForeground(Color.WHITE);title.setFont(title.getFont().deriveFont(Font.BOLD,21f));heading.add(title);
-                body.add(heading,BorderLayout.NORTH);
-                ApprovalDetailsView details=new ApprovalDetailsView(ApprovalPresentation.html(r));details.installShortcuts(card.getRootPane());
-                if(summary){
-                    // Connection, database, schema and SQL up front; everything else on request.
-                    JPanel center=new JPanel(new BorderLayout(0,8));center.setOpaque(false);
-                    center.add(new ApprovalSummaryView(r),BorderLayout.NORTH);
-                    JToggleButton more=new JToggleButton("Show details ▸");more.setName("approval-show-details");more.setHorizontalAlignment(SwingConstants.LEFT);
-                    details.setVisible(false);
-                    more.addActionListener(e->{details.setVisible(more.isSelected());more.setText(more.isSelected()?"Hide details ▾":"Show details ▸");
-                        if(more.isSelected()&&card.getHeight()<620)card.setSize(card.getWidth(),Math.min(card.getGraphicsConfiguration().getBounds().height-80,760));card.revalidate();});
-                    JPanel detailsPanel=new JPanel(new BorderLayout(0,6));detailsPanel.setOpaque(false);
-                    JPanel toggleRow=new JPanel(new FlowLayout(FlowLayout.LEFT,0,0));toggleRow.setOpaque(false);toggleRow.add(more);
-                    detailsPanel.add(toggleRow,BorderLayout.NORTH);detailsPanel.add(details,BorderLayout.CENTER);
-                    center.add(detailsPanel,BorderLayout.CENTER);body.add(center,BorderLayout.CENTER);
-                }else body.add(details,BorderLayout.CENTER);
-                JPanel footer=new JPanel();footer.setOpaque(false);footer.setLayout(new BoxLayout(footer,BoxLayout.Y_AXIS));
-                boolean mutation=r.path("mutation").asBoolean(!r.path("eligiblePersistentRead").asBoolean());
-                JLabel risk=new JLabel(mutation?"This action can change database or application configuration.":"Read-only access requested.");
-                risk.setForeground(mutation?new Color(255,183,104):new Color(154,213,187));if(!summary)footer.add(risk);
-                JLabel confirmation=new JLabel("Choosing Allow confirms the exact request, target, and displayed risks.");confirmation.setForeground(Color.WHITE);if(!summary)footer.add(confirmation);
-                if(r.has("readGrantError")){JLabel error=new JLabel(r.path("readGrantError").asText());error.setForeground(new Color(255,183,104));footer.add(error);}JLabel countdown=new JLabel();countdown.setForeground(new Color(185,198,216));footer.add(countdown);
-                JLabel limitation=new JLabel("Application consent · No operating-system administrator privileges");limitation.setForeground(new Color(185,198,216));if(!summary)footer.add(limitation);
-                JPanel actions=new JPanel(new FlowLayout(FlowLayout.RIGHT));actions.setOpaque(false);
-                JButton deny=new JButton("Deny");deny.addActionListener(e->resolve("reject",false));actions.add(deny);
-                {
-                    JButton once=new JButton("Allow once");once.addActionListener(e->resolve("approve_once",true));once.getAccessibleContext().setAccessibleDescription("Approve this exact request once without creating a permission");actions.add(once);
-                    if(r.has("selectPermission")){
-                        JButton read=new JButton("Allow SELECTs…");read.setEnabled(r.path("selectPermission").path("eligible").asBoolean());read.setToolTipText(r.path("selectPermission").path("reason").asText());
-                        JPopupMenu scopes=new JPopupMenu();String[] levels={"object","schema","database","connection"},labels={"These tables/views…","These schemas…","These databases…","This connection…"};
-                        for(int i=0;i<levels.length;i++){String level=levels[i];JMenuItem item=new JMenuItem(labels[i]);item.addActionListener(e->chooseReadScope(r,level));scopes.add(item);}
-                        JMenuItem custom=new JMenuItem("Custom selection…");custom.addActionListener(e->detailed.run());scopes.add(custom);
-                        read.addActionListener(e->scopes.show(read,0,read.getHeight()));actions.add(read);
-                    }
-                    // Always allow (this session / until revoked) are first-class buttons; similar-statement rules stay in the menu.
-                    for(JsonNode choice:r.path("approvalChoices"))if(java.util.Set.of("session_exact","always_exact").contains(choice.path("action").asText())){
-                        JButton b=new JButton(choice.path("label").asText());b.setEnabled(choice.path("enabled").asBoolean());b.setToolTipText(choice.path("reason").asText());
-                        b.getAccessibleContext().setAccessibleDescription(choice.path("reason").asText());String action=choice.path("action").asText();b.addActionListener(e->resolve(action,true));actions.add(b);
-                    }
-                    if(r.path("approvalChoices").isArray()){
-                        JButton arrow=new JButton("▾");arrow.setToolTipText("Reusable approval choices");arrow.getAccessibleContext().setAccessibleName("Reusable approval choices");
-                        JPopupMenu menu=new JPopupMenu();menu.setBackground(new Color(32,39,53));menu.setForeground(Color.WHITE);
-                        for(JsonNode choice:r.path("approvalChoices")){
-                            if(java.util.Set.of("session_exact","always_exact","approve_once").contains(choice.path("action").asText()))continue;
-                            JMenuItem item=new JMenuItem(choice.path("label").asText());item.setBackground(new Color(32,39,53));item.setForeground(Color.WHITE);
-                            item.setEnabled(choice.path("enabled").asBoolean());item.setToolTipText(choice.path("reason").asText()+" · "+choice.path("lifetime").asText());
-                            item.getAccessibleContext().setAccessibleDescription(item.getToolTipText());item.addActionListener(e->resolve(choice.path("action").asText(),true));menu.add(item);
-                        }
-                        String unavailable=ApprovalPresentation.reusableUnavailable(r);
-                        if(!unavailable.isBlank()){
-                            menu.addSeparator();
-                            JLabel explanation=new JLabel("<html><body style='width:280px'>"+ApprovalPresentation.escape(unavailable)+"</body></html>");
-                            explanation.setName("approval-reuse-unavailable");explanation.setForeground(new Color(185,198,216));
-                            explanation.setBorder(new EmptyBorder(8,12,8,12));
-                            explanation.getAccessibleContext().setAccessibleName("Reusable approval unavailable");
-                            explanation.getAccessibleContext().setAccessibleDescription(unavailable);menu.add(explanation);
-                        }
-                        arrow.addActionListener(e->menu.show(arrow,Math.min(0,arrow.getWidth()-menu.getPreferredSize().width),arrow.getHeight()));actions.add(arrow);
-                    }else if(r.path("eligiblePersistentRead").asBoolean()){
-                        JComboBox<String> choices=new JComboBox<>(new String[]{"Always allow this read on this target"});
-                        JButton persistent=new JButton("Allow selected read access");
-                        persistent.addActionListener(e->resolve(r.has("projectId")?"always_binding_read":"always_connection_read",true));
-                        actions.add(choices);actions.add(persistent);
-                    }
-                }
-                footer.add(actions);body.add(footer,BorderLayout.SOUTH);
+                Content content=content(r,detailed,card.getRootPane());JPanel body=content.body();JLabel countdown=content.countdown();JButton deny=content.deny();boolean summary=content.summary();
+                ApprovalTitleBar.install(card,body);
                 card.getRootPane().registerKeyboardAction(e->resolve("reject",false),KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE,0),JComponent.WHEN_IN_FOCUSED_WINDOW);
                 WindowAdapter close=new WindowAdapter(){public void windowClosing(WindowEvent e){resolve("reject",false);}};card.addWindowListener(close);backdrop.addWindowListener(close);
                 // Switching apps hides the input-blocking backdrop. Returning to the card restores it without stealing focus.
@@ -147,11 +79,12 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                     public void windowLostFocus(WindowEvent e){if(e.getWindow()==card&&backdrop!=null){releaseInitialRaise();backdrop.setVisible(false);}}
                     public void windowGainedFocus(WindowEvent e){JDialog current=card;JFrame shade=backdrop;if(e.getWindow()==current&&current!=null&&shade!=null&&!resolving){shade.setVisible(true);if(card==current&&current.isDisplayable())current.toFront();}}
                 });
-                int width=Math.min(820,Math.max(320,bounds.width-64)),height=Math.min(summary?Math.max(420,body.getPreferredSize().height+40):680,Math.max(240,bounds.height-80));
-                card.setSize(width,height);card.setMinimumSize(new Dimension(Math.min(440,width),Math.min(300,height)));
+                // Large enough that a multi-statement script is readable without scrolling sideways; the SQL takes all extra height.
+                int width=Math.min(summary?1040:900,Math.max(320,bounds.width-64)),height=Math.min(summary?preferredHeight(r):680,Math.max(240,bounds.height-80));
+                card.setSize(width,height);card.setMinimumSize(new Dimension(Math.min(620,width),Math.min(460,height)));
                 card.setLocation(bounds.x+(bounds.width-width)/2,bounds.y+(bounds.height-height)/2);
                 long expires=r.path("expiresAt").asLong();
-                timer=new Timer(1000,e->{try{long seconds=Math.max(0,(expires-System.currentTimeMillis()+999)/1000);countdown.setText(seconds+" seconds remaining · "+waitingCount+" request"+(waitingCount==1?"":"s")+" waiting");
+                timer=new Timer(1000,e->{try{long seconds=Math.max(0,(expires-System.currentTimeMillis()+999)/1000);countdown.setText(remaining(seconds,waitingCount));
                     if(seconds==0){disposeWindows();return;}
                     if(card!=null){boolean present=java.util.Arrays.stream(GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()).anyMatch(d->d.getDefaultConfiguration().getBounds().equals(bounds));
                         if(!present){Rectangle b=activeConfiguration().getBounds();backdrop.setBounds(b);card.setLocation(b.x+Math.max(0,(b.width-card.getWidth())/2),b.y+Math.max(0,(b.height-card.getHeight())/2));}}
@@ -169,6 +102,102 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                 shade.setVisible(true);EventQueue.invokeLater(()->{if(card==shown&&shown.isShowing()){shown.toFront();shown.requestFocus();deny.requestFocusInWindow();}});shown.setVisible(true);
             }catch(Throwable failure){usable=false;disposeWindows();}
         });
+    }
+    /** Window height that fits the SQL (wrapped at roughly 110 columns) between a comfortable minimum and 780 px. */
+    static int preferredHeight(JsonNode r){
+        int lines=0;for(String line:r.path("sql").asText("").strip().split("\n",-1))lines+=Math.max(1,(line.length()+109)/110);
+        int headers=r.path("statementCoverage").size()>1?r.path("statementCoverage").size()*2:0;
+        return Math.max(540,Math.min(780,400+(lines+headers)*20));
+    }
+    record Content(JPanel body,JLabel countdown,JButton deny,boolean summary){}
+    static String remaining(long seconds,int waiting){
+        String time=seconds>=60?(seconds/60)+":"+String.format("%02d",seconds%60)+" left":seconds+" s left";
+        return waiting>1?time+"  ·  "+waiting+" requests waiting":time;
+    }
+    /** Builds the approval content (no window): heading, request, details toggle and decision buttons. */
+    Content content(JsonNode r,Runnable detailed,JRootPane root){
+        JPanel body=new JPanel(new BorderLayout(0,16));body.setBackground(ApprovalStyle.WINDOW);body.setBorder(new EmptyBorder(16,22,18,22));
+        boolean summary=r.has("sql");
+        JPanel heading=new JPanel(new BorderLayout(12,0));heading.setOpaque(false);
+        JLabel icon=new JLabel("◇");icon.setForeground(ApprovalStyle.ACCENT);icon.setFont(icon.getFont().deriveFont(Font.BOLD,26f));icon.getAccessibleContext().setAccessibleName("Code Graph application");heading.add(icon,BorderLayout.WEST);
+        JLabel title=ApprovalStyle.label(summary?"Approve this database request?":"Code Graph · Approval required",20f,Font.BOLD,Color.WHITE);heading.add(title,BorderLayout.CENTER);
+        body.add(heading,BorderLayout.NORTH);
+        ApprovalDetailsView details=new ApprovalDetailsView(ApprovalPresentation.html(r));details.installShortcuts(root);
+        JPanel footer=new JPanel(new BorderLayout(0,10));footer.setOpaque(false);
+        JPanel notes=new JPanel();notes.setOpaque(false);notes.setLayout(new BoxLayout(notes,BoxLayout.Y_AXIS));
+        JPanel meta=new JPanel(new BorderLayout(12,0));meta.setOpaque(false);
+        JLabel countdown=ApprovalStyle.label(" ",12f,Font.PLAIN,ApprovalStyle.MUTED);countdown.setName("approval-countdown");meta.add(countdown,BorderLayout.EAST);
+        if(summary){
+            // Request first; the full request details swap into the same space on demand.
+            ApprovalSummaryView view=new ApprovalSummaryView(r);details.onZoom(view::setCodeSize);
+            CardLayout cards=new CardLayout();JPanel center=new JPanel(cards);center.setOpaque(false);
+            center.add(view,"summary");center.add(details,"details");
+            JButton more=ApprovalStyle.button("Show request details",ApprovalStyle.Kind.QUIET);more.setName("approval-show-details");
+            more.setForeground(new Color(140,190,245));more.setBorder(new EmptyBorder(6,8,6,8));
+            more.getAccessibleContext().setAccessibleDescription("Switch between the SQL summary and the full request details");
+            more.addActionListener(e->{boolean showing="Back to SQL".equals(more.getText());cards.show(center,showing?"summary":"details");more.setText(showing?"Show request details":"Back to SQL");});
+            meta.add(more,BorderLayout.WEST);
+            body.add(center,BorderLayout.CENTER);
+        }else{
+            body.add(details,BorderLayout.CENTER);
+            boolean mutation=r.path("mutation").asBoolean(!r.path("eligiblePersistentRead").asBoolean());
+            notes.add(ApprovalStyle.label(mutation?"This action can change database or application configuration.":"Read-only access requested.",13f,Font.BOLD,mutation?ApprovalStyle.WRITE:ApprovalStyle.READ));
+            notes.add(ApprovalStyle.label("Choosing Allow confirms the exact request, target, and displayed risks.",12f,Font.PLAIN,ApprovalStyle.TEXT));
+            notes.add(ApprovalStyle.label("Application consent · No operating-system administrator privileges",12f,Font.PLAIN,ApprovalStyle.SUBTLE));
+        }
+        if(r.has("readGrantError"))notes.add(ApprovalStyle.label(r.path("readGrantError").asText(),12f,Font.PLAIN,ApprovalStyle.WRITE));
+        if(notes.getComponentCount()>0)footer.add(notes,BorderLayout.NORTH);
+        JPanel decisions=new JPanel(new BorderLayout(12,0));decisions.setOpaque(false);
+        decisions.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1,0,0,0,ApprovalStyle.LINE),new EmptyBorder(14,0,0,0)));
+        JButton deny=ApprovalStyle.button("Deny",ApprovalStyle.Kind.DENY);deny.addActionListener(e->resolve("reject",false));
+        deny.getAccessibleContext().setAccessibleDescription("Reject this request. Escape and closing the window also deny.");
+        JPanel left=new JPanel(new FlowLayout(FlowLayout.LEFT,0,0));left.setOpaque(false);left.add(deny);decisions.add(left,BorderLayout.WEST);
+        JPanel actions=new JPanel(new ApprovalStyle.WrapLayout(FlowLayout.RIGHT,8,0));actions.setOpaque(false);
+        JButton once=ApprovalStyle.button("Allow once",ApprovalStyle.Kind.PRIMARY);once.addActionListener(e->resolve("approve_once",true));once.getAccessibleContext().setAccessibleDescription("Approve this exact request once without creating a permission");
+        boolean writes=r.path("mutation").asBoolean(!r.path("eligiblePersistentRead").asBoolean());
+        // SELECT permissions can never cover a write, so the option is only offered for reads.
+        if(r.has("selectPermission")&&!writes){
+            JButton read=ApprovalStyle.button("Allow SELECTs…",ApprovalStyle.Kind.SECONDARY);read.setEnabled(r.path("selectPermission").path("eligible").asBoolean());read.setToolTipText(r.path("selectPermission").path("reason").asText());
+            JPopupMenu scopes=new JPopupMenu();String[] levels={"object","schema","database","connection"},labels={"These tables/views…","These schemas…","These databases…","This connection…"};
+            for(int i=0;i<levels.length;i++){String level=levels[i];JMenuItem item=new JMenuItem(labels[i]);item.addActionListener(e->chooseReadScope(r,level));scopes.add(item);}
+            JMenuItem custom=new JMenuItem("Custom selection…");custom.addActionListener(e->detailed.run());scopes.add(custom);
+            read.addActionListener(e->scopes.show(read,0,read.getHeight()));actions.add(read);
+        }
+        if(r.path("approvalChoices").isArray()){
+            JButton arrow=ApprovalStyle.button("More ▾",ApprovalStyle.Kind.SECONDARY);arrow.setToolTipText("Reusable approval choices");arrow.getAccessibleContext().setAccessibleName("Reusable approval choices");
+            JPopupMenu menu=new JPopupMenu();menu.setBackground(ApprovalStyle.SURFACE);menu.setForeground(Color.WHITE);
+            for(JsonNode choice:r.path("approvalChoices")){
+                if(java.util.Set.of("session_exact","always_exact","approve_once").contains(choice.path("action").asText()))continue;
+                JMenuItem item=new JMenuItem(choice.path("label").asText());item.setBackground(ApprovalStyle.SURFACE);item.setForeground(Color.WHITE);
+                item.setEnabled(choice.path("enabled").asBoolean());item.setToolTipText(choice.path("reason").asText()+" · "+choice.path("lifetime").asText());
+                item.getAccessibleContext().setAccessibleDescription(item.getToolTipText());item.addActionListener(e->resolve(choice.path("action").asText(),true));menu.add(item);
+            }
+            String unavailable=ApprovalPresentation.reusableUnavailable(r);
+            if(!unavailable.isBlank()){
+                menu.addSeparator();
+                JLabel explanation=new JLabel("<html><body style='width:280px'>"+ApprovalPresentation.escape(unavailable)+"</body></html>");
+                explanation.setName("approval-reuse-unavailable");explanation.setForeground(new Color(185,198,216));
+                explanation.setBorder(new EmptyBorder(8,12,8,12));
+                explanation.getAccessibleContext().setAccessibleName("Reusable approval unavailable");
+                explanation.getAccessibleContext().setAccessibleDescription(unavailable);menu.add(explanation);
+            }
+            arrow.addActionListener(e->menu.show(arrow,Math.min(0,arrow.getWidth()-menu.getPreferredSize().width),arrow.getHeight()));
+            if(menu.getComponentCount()>0)actions.add(arrow);
+            // Always allow (this session / until revoked) are first-class buttons; similar-statement rules stay in the menu.
+            for(JsonNode choice:r.path("approvalChoices"))if(java.util.Set.of("session_exact","always_exact").contains(choice.path("action").asText())){
+                JButton b=ApprovalStyle.button(choice.path("label").asText(),ApprovalStyle.Kind.SECONDARY);b.setEnabled(choice.path("enabled").asBoolean());b.setToolTipText(choice.path("reason").asText());
+                b.getAccessibleContext().setAccessibleDescription(choice.path("reason").asText());String action=choice.path("action").asText();b.addActionListener(e->resolve(action,true));actions.add(b);
+            }
+        }else if(r.path("eligiblePersistentRead").asBoolean()){
+            JButton persistent=ApprovalStyle.button("Allow selected read access",ApprovalStyle.Kind.SECONDARY);
+            persistent.setToolTipText("Always allow this read on this target");
+            persistent.addActionListener(e->resolve(r.has("projectId")?"always_binding_read":"always_connection_read",true));actions.add(persistent);
+        }
+        actions.add(once);
+        decisions.add(actions,BorderLayout.CENTER);
+        footer.add(meta,BorderLayout.CENTER);footer.add(decisions,BorderLayout.SOUTH);
+        body.add(footer,BorderLayout.SOUTH);
+        return new Content(body,countdown,deny,summary);
     }
     private void releaseInitialRaise(){
         if(raiseTimer!=null){raiseTimer.stop();raiseTimer=null;}

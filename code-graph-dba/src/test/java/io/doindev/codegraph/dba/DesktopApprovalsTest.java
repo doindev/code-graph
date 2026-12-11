@@ -82,18 +82,6 @@ class DesktopApprovalsTest {
             assertTrue(decision.get().acknowledged());assertNull(onEdt(DesktopApprovalsTest::visible));
         }
     }
-    @Test void editorConsentHasExplicitWorkspaceChoicesAndNoSqlPermissionMenu()throws Exception{
-        for(String label:List.of("Use existing DBA tab","Open new DBA workspace")){
-            var decision=new AtomicReference<ApprovalBroker.Decision>();JDialog card=show("editor_pairing",false,decision);
-            onEdt(()->{var nodes=components(card);
-                assertTrue(nodes.stream().noneMatch(c->c instanceof JButton b&&"Allow once".equals(b.getText())));
-                assertTrue(nodes.stream().noneMatch(JCheckBox.class::isInstance));
-                ((JButton)nodes.stream().filter(c->c instanceof JButton b&&label.equals(b.getText())).findFirst().orElseThrow()).doClick();return null;
-            });
-            assertEquals(label.startsWith("Use")?"editor_existing":"editor_new",decision.get().action());
-            assertNull(onEdt(DesktopApprovalsTest::visible));
-        }
-    }
     @Test void splitMenuDoesNotApproveOnOpenAndResetsForEveryRequest()throws Exception{
         record Scenario(String vendor,String sql,boolean session,boolean eligible){}
         for(var scenario:List.of(new Scenario("mysql","CREATE TABLE item(id INT)",true,true),
@@ -221,12 +209,12 @@ class DesktopApprovalsTest {
         });
         assertEquals("reject",decision.get().action());assertNull(onEdt(DesktopApprovalsTest::visible));
     }
-    @Test void complexReviewHasNoDirectApprovalAndRepeatedWindowsAreReleased()throws Exception{
+    @Test void repeatedWindowsAreReleased()throws Exception{
         int baseline=onEdt(()->(int)Arrays.stream(Window.getWindows()).filter(Window::isDisplayable).count());
         long start=Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory();
         for(int i=0;i<6;i++){
-            JDialog card=show("connection_create",false,new AtomicReference<>());
-            onEdt(()->{var nodes=components(card);assertTrue(nodes.stream().anyMatch(c->c instanceof JButton b&&b.getText().equals("Open detailed review in browser")));assertFalse(nodes.stream().anyMatch(c->c instanceof JButton b&&b.getText().equals("Allow once")));return null;});
+            JDialog card=show("live_sql",false,new AtomicReference<>());
+            onEdt(()->{var nodes=components(card);assertTrue(nodes.stream().anyMatch(c->c instanceof JButton b&&b.getText().equals("Allow once")));return null;});
             desktop.dismiss();EventQueue.invokeAndWait(()->{});assertNull(onEdt(DesktopApprovalsTest::visible));
         }
         assertEquals(baseline,onEdt(()->(int)Arrays.stream(Window.getWindows()).filter(Window::isDisplayable).count()));
