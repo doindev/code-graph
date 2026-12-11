@@ -61,7 +61,6 @@ final class Connections implements AutoCloseable {
     }
     synchronized void remove(String id){Pool p=pools.remove(id);if(p!=null)p.close();}
     synchronized ClassLoader driverLoader(String id){Pool pool=pools.get(id);return pool==null?getClass().getClassLoader():pool.loader;}
-    synchronized boolean connected(String id){Pool p=pools.get(id);return p!=null&&!p.source.isClosed()&&p.source.getHikariPoolMXBean().getTotalConnections()>0;}
     record DatabaseConnection(Connection connection,JarLoader loader) implements AutoCloseable {
         public void close()throws Exception{try{connection.close();}finally{loader.close();}}
     }
@@ -119,7 +118,6 @@ final class Connections implements AutoCloseable {
     }
     // Human SQL can change arbitrary session state. Never return its physical session to a pool.
     void discard(String id,Connection connection)throws SQLException{Pool p;synchronized(this){p=pools.get(id);}if(p!=null&&!p.source.isClosed())p.source.evictConnection(connection);else connection.close();}
-    String humanError(String id,Exception error){return profiles.redactError(id,HumanSql.failure(error));}
     /** Removes this profile's vault secrets from driver text; an unknown id still gets pattern-based redaction. */
     String redact(String id,String message){return id==null||id.isEmpty()?message:profiles.redactError(id,message);}
     synchronized int count(){return pools.size();}

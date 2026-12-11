@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class StandaloneSqlApprovalTest {
     @TempDir Path directory;
     final AtomicLong clock=new AtomicLong(1_000_000);
-    Profiles profiles; Connections connections; AgentAccess agents; ProjectContexts contexts;
+    Profiles profiles; Connections connections; AgentAccess agents;
     QueryJobs jobs; ApprovalQueue approvals;
     String principal,connection,url;
 
@@ -24,12 +24,11 @@ class StandaloneSqlApprovalTest {
         connection=profiles.put(null,new DbaTest().input().put("name","Standalone test").put("templateId","h2").put("url",url)).path("id").asText();
         connections=new Connections(profiles);agents=new AgentAccess(directory);
         principal=agents.create(Profiles.JSON.createObjectNode().put("name","standalone agent").set("grants",Profiles.JSON.createArrayNode()),profiles).path("id").asText();
-        contexts=new ProjectContexts(profiles,connections,agents,clock::get,false);
         jobs=new QueryJobs(connections,new DbaConfig(directory,64L<<20,2,100,100,5),agents::alive);
-        approvals=new ApprovalQueue(contexts,profiles,agents,jobs,clock::get);
+        approvals=new ApprovalQueue(profiles,agents,jobs,clock::get);
         try(Connection c=connections.open(connection);Statement s=c.createStatement()) {s.execute("CREATE TABLE PUBLIC.ITEMS(ID INT PRIMARY KEY, NAME VARCHAR(100))");s.execute("INSERT INTO PUBLIC.ITEMS VALUES(1,'original')");c.commit();}
     }
-    @AfterEach void close()throws Exception {approvals.close();jobs.close();contexts.close();connections.close();profiles.close();}
+    @AfterEach void close()throws Exception {approvals.close();jobs.close();connections.close();profiles.close();}
     ObjectNode request(String sql){return Profiles.JSON.createObjectNode().put("connectionId",connection).put("connectionName","Standalone test").put("requestId",UUID.randomUUID().toString()).put("purpose","Verify standalone SQL").put("sql",sql);}
     long count()throws Exception {try(Connection c=connections.open(connection);Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT COUNT(*) FROM PUBLIC.ITEMS")){r.next();return r.getLong(1);}}
     JsonNode await(String id)throws Exception {long until=System.nanoTime()+10_000_000_000L;JsonNode result;do{result=approvals.get(principal,id);if(Set.of("complete","failed","cancelled").contains(result.path("state").asText()))return result;Thread.sleep(10);}while(System.nanoTime()<until);fail(result.toString());return result;}
@@ -39,11 +38,11 @@ class StandaloneSqlApprovalTest {
         var first=request("DELETE FROM PUBLIC.ITEMS");String id=approvals.request(principal,first).path("id").asText();seconds.set(60);
         String later=approvals.request(principal,request("DELETE FROM PUBLIC.ITEMS")).path("id").asText();
         clock.addAndGet(10_001);
-        var expired=AgentOperationView.of(approvals.get(principal,id));assertEquals("approval_timeout",expired.path("error").path("code").asText());
-        assertEquals("failed",expired.path("state").asText());assertThrows(IllegalArgumentException.class,()->approvals.decide("human",id,"approve_once",true));
+        var expired=approvals.get(principal,id);assertEquals("approval_timeout",expired.path("failureCode").asText());
+        assertEquals("expired",expired.path("state").asText());assertThrows(IllegalArgumentException.class,()->approvals.decide("human",id,"approve_once",true));
         assertEquals("expired",approvals.request(principal,first).path("state").asText(),"A duplicate must not restart its deadline or execute");
-        assertEquals("queued",AgentOperationView.of(approvals.get(principal,later)).path("state").asText());
-        assertEquals("approval_denied",AgentOperationView.of(approvals.decide("human",later,"reject",true)).path("error").path("code").asText());
+        assertEquals("awaiting_approval",approvals.get(principal,later).path("state").asText());
+        assertEquals("rejected",approvals.decide("human",later,"reject",true).path("state").asText());
         String cancelled=approvals.request(principal,request("DELETE FROM PUBLIC.ITEMS")).path("id").asText();approvals.cancel(principal,cancelled);
         assertThrows(IllegalArgumentException.class,()->approvals.decide("human",cancelled,"approve_once",true));assertEquals(1,count());
     }
@@ -57,7 +56,7 @@ class StandaloneSqlApprovalTest {
         assertThrows(IllegalArgumentException.class,()->approvals.decide("human",id,"always_connection_read",true));
         approvals.decide("human",id,"approve_once",true);JsonNode completed=await(id);assertEquals("complete",completed.path("state").asText(),completed.toString());assertEquals(2,count());
         assertThrows(IllegalArgumentException.class,()->approvals.decide("human",id,"approve_once",true));
-        assertTrue(contexts.state().path("bindings").isEmpty());assertTrue(agents.agent(principal).path("grants").isEmpty());
+        assertTrue(agents.agent(principal).path("grants").isEmpty());
         String audit=Files.readString(directory.resolve("agent-approvals.jsonl"));assertTrue(audit.contains(connection));assertFalse(audit.contains("private_literal"));
     }
     @Test void targetFormsCannotBeOmittedMixedOrSpoofed() {
@@ -92,10 +91,17 @@ class StandaloneSqlApprovalTest {
         String revoked=approvals.request(principal,request("DELETE FROM PUBLIC.ITEMS")).path("id").asText();agents.remove(principal);
         assertThrows(IllegalArgumentException.class,()->approvals.decide("human",revoked,"approve_once",true));assertEquals(1,count());
     }
-    @Test void connectionReadPoliciesCannotBecomeEnvironmentPoliciesOrAuthorizeWrites()throws Exception {
+    /** Earlier versions saved connection-wide read policies; they still admit reads, never writes. */
+    void legacyConnectionReadPolicy(String id)throws Exception{
+        var field=AgentAccess.class.getDeclaredField("entries");field.setAccessible(true);
+        var entries=((com.fasterxml.jackson.databind.node.ObjectNode)field.get(agents)).deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)entries.path(principal)).withArray("readPolicies").addObject().put("id",UUID.randomUUID().toString()).put("scope","connection").put("connectionId",id).put("capability","query").put("enabled",true);
+        field.set(agents,entries);
+    }
+    @Test void legacyConnectionReadPoliciesAdmitReadsButNeverWrites()throws Exception {
         JsonNode request=approvals.request(principal,request("SELECT ID FROM PUBLIC.ITEMS"));String id=request.path("id").asText();assertTrue(request.path("eligiblePersistentRead").asBoolean());
         for(String action:List.of("always_environment_read","always_binding_read","always_connection_read"))assertThrows(IllegalArgumentException.class,()->approvals.decide("human",id,action,true));
-        agents.grantRead(principal,"always_connection_read","query",Profiles.JSON.createObjectNode().put("connectionId",connection));
+        legacyConnectionReadPolicy(connection);
         approvals.decide("human",id,"approve_once",true);
         // H2 can reject JDBC read-only enforcement; this test checks policy admission, not certification.
         await(id);JsonNode policy=agents.agent(principal).path("readPolicies").get(0);assertEquals("connection",policy.path("scope").asText());assertEquals(connection,policy.path("connectionId").asText());

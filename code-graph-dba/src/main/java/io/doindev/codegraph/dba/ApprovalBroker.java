@@ -45,7 +45,7 @@ final class ApprovalBroker implements AutoCloseable {
     }
     private static final class Delivery {
         String channel="pending",state="pending",owner="",token="",revision="";
-        long leaseUntil,deliveredAt; boolean browserAttempted,editor; JsonNode readDraft; String readError="";
+        long leaseUntil,deliveredAt; boolean browserAttempted; JsonNode readDraft; String readError="";
     }
     private final String mode;
     private final boolean browserEnabled;
@@ -85,7 +85,7 @@ final class ApprovalBroker implements AutoCloseable {
     static String revision(JsonNode r){
         ObjectNode copy=((ObjectNode)r).deepCopy();
         copy.remove(List.of("job","jobId","jobExpired","state","result","approvalChannel","reviewAvailable","deliveryStatus","reviewRevision"));
-        return CatalogScanner.hash(copy.toString());
+        return Hashes.hash(copy.toString());
     }
     JsonNode pending(String id){
         for(JsonNode r:requests.list())if(r.path("id").asText().equals(id)&&r.path("state").asText().equals("awaiting_approval"))return r;
@@ -117,7 +117,7 @@ final class ApprovalBroker implements AutoCloseable {
     private ObjectNode notifications(Presence p){
         ObjectNode n=Profiles.JSON.createObjectNode().put("sequence",sequence);ArrayNode ids=n.putArray("requests");
         for(var entry:deliveries.entrySet()){if(restrictedSessions.containsKey(p.session)&&!restrictedSessions.get(p.session).equals(entry.getKey()))continue;Delivery d=entry.getValue();if(d.state.equals("offered")&&d.owner.equals(p.key()))ids.add(entry.getKey());}
-        n.put("pendingCount",deliveries.entrySet().stream().filter(e->!e.getValue().editor&&(!restrictedSessions.containsKey(p.session)||restrictedSessions.get(p.session).equals(e.getKey()))).count());return n;
+        n.put("pendingCount",deliveries.entrySet().stream().filter(e->!restrictedSessions.containsKey(p.session)||restrictedSessions.get(p.session).equals(e.getKey())).count());return n;
     }
     synchronized ObjectNode poll(String session,JsonNode input){ObjectNode result=presence(session,input);wake();return result;}
     void events(HttpExchange x,String session,String tab)throws IOException {
@@ -150,7 +150,6 @@ final class ApprovalBroker implements AutoCloseable {
         d.channel=owner.equals("desktop")?"desktop":"browser";signal();
         return Profiles.JSON.createObjectNode().put("lease",d.token).put("reviewRevision",d.revision).put("leaseExpiresAt",d.leaseUntil);
     }
-    synchronized <T> T withLease(String session,String tab,String id,String token,Supplier<T> work){checkLease(session+":"+tab,id,token);return work.get();}
     synchronized void requireLease(String session,String tab,String id,String token){
         checkLease(session+":"+tab,id,token);
     }
@@ -180,7 +179,7 @@ final class ApprovalBroker implements AutoCloseable {
     synchronized void forgetSession(String session){restrictedSessions.remove(session);tabs.values().removeIf(p->{if(!p.session.equals(session))return false;p.streams.forEach(q->offer(q,"closed"));return true;});prune();signal();}
     void tick(){
         if(closed)return;
-        List<JsonNode> pending=new ArrayList<>();for(JsonNode r:requests.list())if(r.path("state").asText().equals("awaiting_approval")&&(!mode.equals("none")||r.path("type").asText().equals("editor_pairing")))pending.add(r);
+        List<JsonNode> pending=new ArrayList<>();for(JsonNode r:requests.list())if(r.path("state").asText().equals("awaiting_approval")&&!mode.equals("none"))pending.add(r);
         pending.sort(Comparator.comparingLong(r->r.path("createdAt").asLong()));
         synchronized(this){
             prune();Set<String> ids=new HashSet<>();pending.forEach(r->ids.add(r.path("id").asText()));deliveries.keySet().removeIf(id->!ids.contains(id));
@@ -190,20 +189,20 @@ final class ApprovalBroker implements AutoCloseable {
             if(!lastPending.equals(signature)){lastPending=signature;signal();}
 
             for(JsonNode r:pending){
-                String id=r.path("id").asText();boolean editor=r.path("type").asText().equals("editor_pairing");Presence recipient=editor?null:selected(id);Delivery d=deliveries.computeIfAbsent(id,k->new Delivery());d.editor=editor;
+                String id=r.path("id").asText();Presence recipient=selected(id);Delivery d=deliveries.computeIfAbsent(id,k->new Delivery());
                 if(d.state.equals("reviewing")&&d.leaseUntil>clock.getAsLong()){
                     if(d.owner.equals("desktop")){if(!desktop.available()){desktop.dismiss();desktopId="";d.owner="";d.token="";d.leaseUntil=0;d.state="approval_unavailable";continue;}d.leaseUntil=clock.getAsLong()+LEASE_MS;if(!d.revision.equals(revision(r))){desktop.dismiss();desktopId="";d.owner="";d.leaseUntil=0;d.state="pending";}else continue;}
                     else continue;
                 }
                 if(recipient!=null&&(browserEnabled||restrictedSessions.containsKey(recipient.session))){if(!d.owner.equals(recipient.key())||!d.state.equals("offered")){
                     d.owner=recipient.key();d.channel="browser";d.state="offered";d.leaseUntil=clock.getAsLong()+LEASE_MS;signal();}continue;}
-                if(!editor&&browserEnabled&&!d.browserAttempted&&browserUri!=null&&clock.getAsLong()-lastLaunch>=10_000){
+                if(browserEnabled&&!d.browserAttempted&&browserUri!=null&&clock.getAsLong()-lastLaunch>=10_000){
                     d.browserAttempted=true;d.channel="browser";d.state="launching";d.deliveredAt=clock.getAsLong();lastLaunch=d.deliveredAt;
                     URI uri=browserUri.resolve("/dba#approval="+id);
                     launchExecutor.execute(()->{boolean ok=desktop.browse(uri);synchronized(this){if(deliveries.get(id)==d&&d.state.equals("launching")){d.state=ok?"browser_opened":"browser_failed";signal();}}});continue;
                 }
                 if(Set.of("launching","browser_opened").contains(d.state))continue;
-                if((editor||!mode.equals("browser"))&&desktop.available()&&desktopId.isEmpty()&&r==pending.getFirst()){
+                if(!mode.equals("browser")&&desktop.available()&&desktopId.isEmpty()&&r==pending.getFirst()){
                     d.owner="";d.leaseUntil=0;ObjectNode lease=claimOwner("desktop",id);desktopId=id;String token=lease.path("lease").asText();
                     ObjectNode shown=ApprovalPresentation.safe(r);if(d.readDraft!=null){shown.set("readGrantDraft",d.readDraft.deepCopy());shown.put("readGrantError",d.readError);}desktop.show(shown,pending.size(),decision->executor.execute(()->desktopDecision(id,token,decision)),()->executor.execute(()->openDetailed(id,token)));
                 }else if(!desktop.available()&&!browserEnabled){d.channel="none";d.state="approval_unavailable";}
@@ -212,7 +211,7 @@ final class ApprovalBroker implements AutoCloseable {
     }
     private void desktopDecision(String id,String token,Decision decision){
         synchronized(this){
-            try{checkLease("desktop",id,token);JsonNode r=pending(id);if(ApprovalPresentation.complex(r)&&!decision.action().equals("reject"))throw new SecurityException("Detailed browser review is required");
+            try{checkLease("desktop",id,token);JsonNode r=pending(id);
                 requests.decide("desktop",id,decision.action(),decision.acknowledged(),decision.options());finish(id);
             }catch(Exception e){desktopId="";desktop.dismiss();Delivery d=deliveries.get(id);if(d!=null){d.owner="";d.leaseUntil=0;d.state="delivery_failed";if(decision.action().equals(ReadPermissions.ACTION)&&decision.options().path("readGrant").isObject()){d.readDraft=decision.options().path("readGrant").deepCopy();d.readError="Permission could not be applied. Your draft is retained; review the targets and try again.";}}}
         }

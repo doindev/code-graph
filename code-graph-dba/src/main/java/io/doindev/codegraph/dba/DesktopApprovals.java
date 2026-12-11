@@ -44,10 +44,6 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
         try{if(closed||GraphicsEnvironment.isHeadless()||!Desktop.isDesktopSupported())return false;Desktop d=Desktop.getDesktop();if(!d.isSupported(Desktop.Action.BROWSE))return false;d.browse(uri);return true;}
         catch(Exception|LinkageError e){return false;}
     }
-    static Rectangle chooseBounds(Point pointer,List<Rectangle> displays,Rectangle primary){
-        if(pointer!=null)for(Rectangle bounds:displays)if(bounds.contains(pointer))return new Rectangle(bounds);
-        return new Rectangle(primary);
-    }
     static GraphicsConfiguration activeConfiguration(){
         GraphicsEnvironment env=GraphicsEnvironment.getLocalGraphicsEnvironment();GraphicsConfiguration primary=env.getDefaultScreenDevice().getDefaultConfiguration();
         Point point=null;try{PointerInfo info=MouseInfo.getPointerInfo();if(info!=null)point=info.getLocation();}catch(SecurityException ignored){}
@@ -77,7 +73,7 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                 JPanel body=new JPanel(new BorderLayout(0,14));body.setBackground(new Color(32,39,53));body.setBorder(new EmptyBorder(14,20,16,20));ApprovalTitleBar.install(card,body);
                 JPanel heading=new JPanel(new BorderLayout(10,0));heading.setOpaque(false);
                 JLabel icon=new JLabel("◇");icon.setForeground(new Color(99,179,237));icon.setFont(icon.getFont().deriveFont(34f));icon.getAccessibleContext().setAccessibleName("Code Graph application");heading.add(icon,BorderLayout.WEST);
-                boolean editor=r.path("type").asText().equals("editor_pairing"),summary=!editor&&!ApprovalPresentation.complex(r)&&r.has("sql");
+                boolean summary=r.has("sql");
                 JLabel title=new JLabel(summary?"Approve this database request?":"Code Graph · Approval required");title.setForeground(Color.WHITE);title.setFont(title.getFont().deriveFont(Font.BOLD,21f));heading.add(title);
                 body.add(heading,BorderLayout.NORTH);
                 ApprovalDetailsView details=new ApprovalDetailsView(ApprovalPresentation.html(r));details.installShortcuts(card.getRootPane());
@@ -96,19 +92,14 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                 }else body.add(details,BorderLayout.CENTER);
                 JPanel footer=new JPanel();footer.setOpaque(false);footer.setLayout(new BoxLayout(footer,BoxLayout.Y_AXIS));
                 boolean mutation=r.path("mutation").asBoolean(!r.path("eligiblePersistentRead").asBoolean());
-                JLabel risk=new JLabel(editor?"Script collaboration only · No SQL execution or file saving":mutation?"This action can change database or application configuration.":"Read-only access requested.");
+                JLabel risk=new JLabel(mutation?"This action can change database or application configuration.":"Read-only access requested.");
                 risk.setForeground(mutation?new Color(255,183,104):new Color(154,213,187));if(!summary)footer.add(risk);
-                JLabel confirmation=new JLabel(editor?"Choose a browser workspace. Database permissions remain unchanged.":"Choosing Allow confirms the exact request, target, and displayed risks.");confirmation.setForeground(Color.WHITE);if(!summary)footer.add(confirmation);
+                JLabel confirmation=new JLabel("Choosing Allow confirms the exact request, target, and displayed risks.");confirmation.setForeground(Color.WHITE);if(!summary)footer.add(confirmation);
                 if(r.has("readGrantError")){JLabel error=new JLabel(r.path("readGrantError").asText());error.setForeground(new Color(255,183,104));footer.add(error);}JLabel countdown=new JLabel();countdown.setForeground(new Color(185,198,216));footer.add(countdown);
                 JLabel limitation=new JLabel("Application consent · No operating-system administrator privileges");limitation.setForeground(new Color(185,198,216));if(!summary)footer.add(limitation);
                 JPanel actions=new JPanel(new FlowLayout(FlowLayout.RIGHT));actions.setOpaque(false);
                 JButton deny=new JButton("Deny");deny.addActionListener(e->resolve("reject",false));actions.add(deny);
-                if(editor){
-                    JButton existing=new JButton("Use existing DBA tab");existing.setToolTipText("Approve collaboration; choose a tab in the browser if several are open");existing.addActionListener(e->resolve("editor_existing",true));actions.add(existing);
-                    JButton fresh=new JButton("Open new DBA workspace");fresh.setToolTipText("Approve collaboration in a new workspace in your default browser");fresh.addActionListener(e->resolve("editor_new",true));actions.add(fresh);
-                }else if(ApprovalPresentation.complex(r)){
-                    JButton review=new JButton("Open detailed review in browser");review.addActionListener(e->{review.setEnabled(false);detailed.run();});actions.add(review);
-                }else{
+                {
                     JButton once=new JButton("Allow once");once.addActionListener(e->resolve("approve_once",true));once.getAccessibleContext().setAccessibleDescription("Approve this exact request once without creating a permission");actions.add(once);
                     if(r.has("selectPermission")){
                         JButton read=new JButton("Allow SELECTs…");read.setEnabled(r.path("selectPermission").path("eligible").asBoolean());read.setToolTipText(r.path("selectPermission").path("reason").asText());

@@ -55,15 +55,15 @@ class NativeRedisSetTest {
             var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,10),_->true);var ops=new NativeOperations(profiles,jobs)){
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Set").put("templateId","redis-native").put("url","redis://localhost:1").put("readOnly",false));
             var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Set").put("database","0");input.set("command",edit("key",member("x"),true));
-            var review=ops.prepareBrowser("owner",input);
+            var review=NativeReview.prepare(ops,"owner",input);
             assertEquals(input.path("command"),review.path("after").path("nativeCommand"));assertTrue(review.path("destructive").asBoolean());
             assertFalse(review.path("eligiblePersistentRead").asBoolean());assertTrue(review.path("transactionNotice").asText().contains("last member"));
-            assertThrows(SecurityException.class,()->ops.applyBrowser("other",review.path("id").asText()));
-            input.put("expectedTargetRevision","stale");assertThrows(IllegalArgumentException.class,()->ops.prepareBrowser("owner",input));input.remove("expectedTargetRevision");
+            assertThrows(SecurityException.class,()->NativeReview.apply(ops,"other",review.path("id").asText()));
+            input.put("expectedTargetRevision","stale");assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(ops,"owner",input));input.remove("expectedTargetRevision");
             input.set("command",edit("key",member("other"),true));assertThrows(IllegalArgumentException.class,()->ops.validate(review,input));
-            ops.discardBrowser("owner",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            NativeReview.discard("owner",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("readOnly",true));
-            assertThrows(IllegalArgumentException.class,()->ops.prepareBrowser("owner",input));
+            assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(ops,"owner",input));
         }
     }
     @Test @Timeout(120) void ownedFixtureChecksMembershipExpiryConflictsAndLastMemberDeletion()throws Exception{

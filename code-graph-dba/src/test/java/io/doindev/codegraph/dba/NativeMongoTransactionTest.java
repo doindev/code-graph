@@ -54,10 +54,10 @@ class NativeMongoTransactionTest {
             var draft=Profiles.JSON.createObjectNode().put("name","Mongo").put("templateId","mongodb-native").put("url","mongodb://localhost:1").put("readOnly",false);
             draft.putObject("nativeOptions").put("database","fixture").put("topology","replica_set").put("replicaSet","fixture");
             var profile=profiles.put(null,draft);var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Mongo").put("database","fixture").put("collection","items");input.set("command",batch("items","1"));
-            var review=ops.prepareBrowser("human",input);assertTrue(review.path("transactionNotice").asText().contains("atomic"));assertFalse(review.path("eligiblePersistentRead").asBoolean());
-            assertThrows(SecurityException.class,()->ops.applyBrowser("other",review.path("id").asText()));
+            var review=NativeReview.prepare(ops,"human",input);assertTrue(review.path("transactionNotice").asText().contains("atomic"));assertFalse(review.path("eligiblePersistentRead").asBoolean());
+            assertThrows(SecurityException.class,()->NativeReview.apply(ops,"other",review.path("id").asText()));
             input.set("command",batch("items","2"));assertThrows(IllegalArgumentException.class,()->ops.validate(review,input));
-            ops.discardBrowser("human",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            NativeReview.discard("human",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
             var limited=jobs.new Job("human",profile.path("id").asText());limited.rowLimit=0;
             assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(null,target("replica_set"),batch("items","1"),limited,()->fail("No writes before admission")));
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("readOnly",true));assertThrows(IllegalArgumentException.class,()->ops.prepare(input));
@@ -78,8 +78,8 @@ class NativeMongoTransactionTest {
                 NativeMutations.execute(lease,selected,batch("items","driver-probe"),jobs.new Job("human",selected.connectionId()),()->{});
                 collection.deleteOne(new Document("_id","driver-probe"));
                 var command=batch("items","first");command.withArray("transaction").add(json("{\"update\":\"items\",\"updates\":[{\"q\":{\"_id\":\"first\",\"value\":1},\"u\":{\"$set\":{\"value\":2}}}]}"));
-                var input=selected.json();input.set("command",command);var review=ops.prepareBrowser("human",input);
-                var completed=ConnectionSetupTest.await(jobs,"human",ops.applyBrowser("human",review.path("id").asText()));assertEquals("complete",completed.path("state").asText(),completed.toPrettyString());assertEquals("commit_acknowledged",completed.path("result").path("outcome").asText());assertEquals(2,collection.find().first().getInteger("value"));jobs.remove("human",completed.path("id").asText());
+                var input=selected.json();input.set("command",command);var review=NativeReview.prepare(ops,"human",input);
+                var completed=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(ops,"human",review.path("id").asText()));assertEquals("complete",completed.path("state").asText(),completed.toPrettyString());assertEquals("commit_acknowledged",completed.path("result").path("outcome").asText());assertEquals(2,collection.find().first().getInteger("value"));jobs.remove("human",completed.path("id").asText());
                 var duplicate=batch("items","rollback");duplicate.withArray("transaction").add(batch("items","first").path("transaction").get(0));var failed=jobs.new Job("human",selected.connectionId());
                 assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(lease,selected,duplicate,failed,()->{}));assertEquals("rollback_acknowledged",failed.outcome);assertNull(collection.find(new Document("_id","rollback")).first());
                 var conflict=batch("items","conflict");conflict.withArray("transaction").add(json("{\"delete\":\"items\",\"deletes\":[{\"q\":{\"_id\":\"missing\"},\"limit\":1}]}"));var missed=jobs.new Job("human",selected.connectionId());
@@ -112,9 +112,8 @@ class NativeMongoTransactionTest {
         var authorization=new AgentAuthorization(automatic,root);var sessions=new McpSessions(System::currentTimeMillis);authorization.sessions(sessions);
         var agents=new AgentAccess(root,authorization);
         try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);
-            var contexts=new ProjectContexts(profiles,jdbc,agents,System::currentTimeMillis,false);
             var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,20),_->true);var clients=new NativeConnections(profiles);
-            var ops=new NativeOperations(profiles,jobs,contexts);var requests=new AgentRequests(profiles,jdbc,new ConnectionSetup(profiles,jobs),contexts,agents,jobs)){
+            var ops=new NativeOperations(profiles,jobs);var requests=new AgentRequests(profiles,new ConnectionSetup(profiles,jobs),agents,jobs)){
             requests.nativeOperations(ops);requests.sessions(sessions);String principal=agents.trustedLocal(),session=UUID.randomUUID().toString();sessions.register(session,principal,System.currentTimeMillis()+300000);
             var draft=Profiles.JSON.createObjectNode().put("name","Agent transaction").put("templateId","mongodb-native").put("url","mongodb://127.0.0.1:"+port).put("readOnly",false);
             var options=draft.putObject("nativeOptions").put("database","agent_transactions").put("topology",topology);if(topology.equals("replica_set"))options.put("replicaSet","cgraph");

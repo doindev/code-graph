@@ -283,10 +283,9 @@ Run from the repository root using JDK 25, Maven and Docker:
     ./code-graph-dba/test-redis-topologies.ps1 -Topology cluster
     ./code-graph-dba/test-native-vendors.ps1 -Engine mongodb -Performance
     ./code-graph-dba/test-native-vendors.ps1 -Engine redis -Performance
-    ./code-graph-dba/test-sqlserver-native.ps1 -AcceptDeveloperEula -DriverJar <existing-microsoft-jdbc-jar>
     mvn test -Djava.awt.headless=true
 
-The SQL Server switch is explicit EULA acceptance for local testing. The scripts
+The scripts
 create uniquely named, ownership-labelled containers on loopback ephemeral ports,
 remove owned containers and anonymous volumes in finally, and remove newly
 introduced unused images. Pre-existing images/containers are preserved. No broad

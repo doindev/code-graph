@@ -43,36 +43,4 @@ final class OracleReads {
             }finally{job.statement=null;}
         }
     }
-    static TrustedCatalogRead.Query catalog(String operation,JsonNode scope,JsonNode args){
-        String database=scope.path("database").asText(),owner=scope.path("schema").asText(),object=args.path("object").asText();
-        ArrayNode values=Profiles.JSON.createArrayNode();
-        if(operation.equals("dba_get_metadata")){
-            String kind=args.path("kind").asText(object.isBlank()?"tables":"columns");int offset=ProjectContexts.number(args,"offset",0,0,1000000);
-            if(args.has("objectType")||!object.isEmpty()&&Set.of("databases","schemas").contains(kind))throw new IllegalArgumentException("Object selection is incompatible with this metadata kind");
-            String paging=" OFFSET "+offset+" ROWS FETCH NEXT 101 ROWS ONLY";
-            if(kind.equals("databases")){values.add(database);return query("SELECT ? AS database_name FROM SYS.DUAL ORDER BY database_name"+paging,values);}
-            if(kind.equals("schemas")){values.add(database);return query("SELECT ? AS database_name, USERNAME AS schema_name FROM SYS.ALL_USERS ORDER BY USERNAME"+paging,values);}
-            if(!Set.of("tables","columns","indexes","keys").contains(kind))throw new IllegalArgumentException("Unsupported Oracle metadata kind");
-            if(!kind.equals("tables")&&object.isBlank())throw new IllegalArgumentException("Choose an exact Oracle table for "+kind);
-            values.add(database).add(owner);
-            if(kind.equals("tables")){
-                String filter="";if(!object.isBlank()){values.add(object);filter=" AND o.OBJECT_NAME=?";}
-                return query("SELECT ? AS database_name,o.OWNER AS table_schema,o.OBJECT_NAME AS table_name,o.OBJECT_TYPE AS table_type FROM SYS.ALL_OBJECTS o WHERE o.OWNER=? AND o.OBJECT_TYPE IN ('TABLE','VIEW','MATERIALIZED VIEW') AND (o.OBJECT_TYPE<>'TABLE' OR NOT EXISTS (SELECT 1 FROM SYS.ALL_MVIEWS m WHERE m.OWNER=o.OWNER AND m.MVIEW_NAME=o.OBJECT_NAME))"+filter+" ORDER BY o.OBJECT_NAME,o.OBJECT_TYPE"+paging,values);
-            }
-            values.add(object);
-            if(kind.equals("columns"))return query("SELECT ? AS database_name,OWNER AS table_schema,TABLE_NAME,COLUMN_NAME,DATA_TYPE,NULLABLE AS is_nullable,DATA_DEFAULT AS column_default,COLUMN_ID AS ordinal_position,HIDDEN_COLUMN,IDENTITY_COLUMN,VIRTUAL_COLUMN FROM SYS.ALL_TAB_COLS WHERE OWNER=? AND TABLE_NAME=? AND (HIDDEN_COLUMN='NO' OR USER_GENERATED='YES') ORDER BY INTERNAL_COLUMN_ID"+paging,values);
-            if(kind.equals("indexes"))return query("SELECT ? AS database_name,i.TABLE_OWNER AS table_schema,i.TABLE_NAME,i.INDEX_NAME,i.INDEX_TYPE,i.UNIQUENESS,c.COLUMN_NAME,c.COLUMN_POSITION AS ordinal_position,c.DESCEND FROM SYS.ALL_INDEXES i LEFT JOIN SYS.ALL_IND_COLUMNS c ON c.INDEX_OWNER=i.OWNER AND c.INDEX_NAME=i.INDEX_NAME WHERE i.TABLE_OWNER=? AND i.TABLE_NAME=? ORDER BY i.INDEX_NAME,c.COLUMN_POSITION"+paging,values);
-            return query("SELECT ? AS database_name,k.OWNER AS table_schema,k.TABLE_NAME,k.CONSTRAINT_NAME,k.CONSTRAINT_TYPE,k.STATUS,k.VALIDATED,k.R_OWNER,k.R_CONSTRAINT_NAME,c.COLUMN_NAME,c.POSITION AS ordinal_position FROM SYS.ALL_CONSTRAINTS k LEFT JOIN SYS.ALL_CONS_COLUMNS c ON c.OWNER=k.OWNER AND c.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND c.TABLE_NAME=k.TABLE_NAME WHERE k.OWNER=? AND k.TABLE_NAME=? ORDER BY k.CONSTRAINT_NAME,c.POSITION"+paging,values);
-        }
-        if(object.isBlank())throw new IllegalArgumentException("An exact Oracle object name is required");
-        String type=switch(args.path("objectType").asText("table")){
-            case "table"->"TABLE";case "view"->"VIEW";case "materialized_view"->"MATERIALIZED_VIEW";case "index"->"INDEX";case "sequence"->"SEQUENCE";
-            case "function"->"FUNCTION";case "procedure"->"PROCEDURE";case "package"->"PACKAGE_SPEC";case "package_body"->"PACKAGE_BODY";
-            case "type"->"TYPE_SPEC";case "type_body"->"TYPE_BODY";case "trigger"->"TRIGGER";case "synonym"->"SYNONYM";
-            default->throw new IllegalArgumentException("Unsupported Oracle native definition kind");
-        };
-        values.add(owner).add(object).add(type).add(object).add(owner);
-        return query("SELECT ? AS schema_name,? AS object_name,SYS.DBMS_METADATA.GET_DDL(?,?,?) AS definition FROM SYS.DUAL",values);
-    }
-    private static TrustedCatalogRead.Query query(String sql,ArrayNode values){return new TrustedCatalogRead.Query(sql,values);}
 }

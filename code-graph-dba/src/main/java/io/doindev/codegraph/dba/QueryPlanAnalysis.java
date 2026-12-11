@@ -24,7 +24,7 @@ final class QueryPlanAnalysis {
         Map<String,Integer> a=new TreeMap<>(),b=new TreeMap<>();walk(left.path("nodes"),a);walk(right.path("nodes"),b);
         ObjectNode out=Profiles.JSON.createObjectNode().put("format","codegraph-plan-comparison-v1").put("state","complete").put("crossEngine",cross).put("costsCompared",false);
         out.putObject("sources").put("leftJobId",leftId).put("rightJobId",rightId).put("leftEngine",leftEngine).put("rightEngine",rightEngine)
-                .put("leftRawHash",CatalogScanner.hash(CatalogScanner.stable(left.path("raw")))).put("rightRawHash",CatalogScanner.hash(CatalogScanner.stable(right.path("raw"))))
+                .put("leftRawHash",Hashes.hash(Hashes.stable(left.path("raw")))).put("rightRawHash",Hashes.hash(Hashes.stable(right.path("raw"))))
                 .put("rawEvidenceRetainedInSourceJobs",true);
         ArrayNode differences=out.putArray("differences");var names=new java.util.TreeSet<String>();names.addAll(a.keySet());names.addAll(b.keySet());int total=0;
         for(String name:names)if(!a.getOrDefault(name,0).equals(b.getOrDefault(name,0))){total++;if(differences.size()<limit)differences.addObject().put("operator",name).put("leftCount",a.getOrDefault(name,0)).put("rightCount",b.getOrDefault(name,0)).put("evidence","Normalized operator occurrence count");}

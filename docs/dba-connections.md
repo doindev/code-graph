@@ -302,15 +302,12 @@ Run the unit/HTTP/key tests with `mvn -pl code-graph-dba -am test`. Explicit dow
 
 ```powershell
 mvn -pl code-graph-dba -am test "-Ddba.driver.integration=true" "-Dtest=DriverInstallationTest" "-Dsurefire.failIfNoSpecifiedTests=false"
-powershell -NoProfile -File code-graph-dba/test-database-matrix.ps1
-powershell -NoProfile -File code-graph-dba/test-browser.ps1 -NodeModules "PATH\TO\node_modules"
+powershell -NoProfile -File code-graph-dba/test-postgres.ps1
+powershell -NoProfile -File code-graph-dba/test-reusable-vendors.ps1
 ```
 
-The matrix provisions PostgreSQL, MariaDB and MySQL sequentially with random loopback ports,
-1 GiB container limits and tmpfs storage. It removes its ownership-labelled containers and
-newly introduced images when unused, preserving pre-existing images/containers.
-An explicit `-Databases oracle` run also supports Oracle Free (3 GiB limit, disposable
-container storage).
+These provision ownership-labelled containers on random loopback ports, remove them when
+done, and remove newly introduced images when unused, preserving pre-existing images/containers.
 
 Actual macOS/Linux/Windows desktop picker validation, locked-vault scenarios, real Snowflake
 authentication, all vendor live-database tests, proxy/TLS interoperability, corrupt/offline

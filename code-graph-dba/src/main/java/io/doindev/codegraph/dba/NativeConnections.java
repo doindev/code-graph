@@ -51,7 +51,7 @@ final class NativeConnections implements AutoCloseable {
     synchronized Lease acquire(String id) {
         if(closed)throw new IllegalStateException("Native connections are closed");
         reap();ObjectNode profile=profiles.get(id);
-        String revision=ProjectContexts.profileRevision(profile);
+        String revision=Hashes.revision(profile);
         Entry entry=clients.get(id);
         if(entry!=null&&!entry.revision.equals(revision)) { retire(id,entry);entry=null; }
         if(entry==null) {

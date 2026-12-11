@@ -35,7 +35,7 @@ class NativeMongoStreamTest {
         try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,5),_->true);var ops=new NativeOperations(profiles,jobs)){
             var draft=Profiles.JSON.createObjectNode().put("name","Watch").put("templateId","mongodb-native").put("url","mongodb://localhost:1");draft.putObject("nativeOptions").put("database","fixture").put("topology","replica_set").put("replicaSet","fixture");
             var profile=profiles.put(null,draft);var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Watch").put("database","fixture").put("collection","items");input.set("command",watch());
-            var review=ops.prepareBrowser("human",input);assertFalse(review.path("mutation").asBoolean());assertFalse(review.has("id"));assertFalse(review.path("eligiblePersistentRead").asBoolean());
+            var review=NativeReview.prepare(ops,"human",input);assertFalse(review.path("mutation").asBoolean());assertFalse(review.has("id"));assertFalse(review.path("eligiblePersistentRead").asBoolean());
             assertEquals(0,ops.telemetry().path("clients").asInt());assertEquals(0,ops.telemetry().path("activeChangeStreamCursors").asInt());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
         }
     }
@@ -83,7 +83,7 @@ class NativeMongoStreamTest {
         String port=System.getenv("MONGO_TOPOLOGY_PORT"),topology=Objects.toString(System.getenv("MONGO_TOPOLOGY_KIND"),"");
         Assumptions.assumeTrue(port!=null&&Set.of("replica_set","sharded").contains(topology),"Owned MongoDB topology required");assertTrue(Objects.toString(System.getenv("MONGO_TOPOLOGY_OWNER"),"").startsWith("cgraph-mongo-topology-"));
         var authorization=new AgentAuthorization(automatic,root);var sessions=new McpSessions(System::currentTimeMillis);authorization.sessions(sessions);var agents=new AgentAccess(root,authorization);
-        try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);var contexts=new ProjectContexts(profiles,jdbc,agents,System::currentTimeMillis,false);var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,20),_->true);var clients=new NativeConnections(profiles);var ops=new NativeOperations(profiles,jobs,contexts);var requests=new AgentRequests(profiles,jdbc,new ConnectionSetup(profiles,jobs),contexts,agents,jobs)){
+        try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,20),_->true);var clients=new NativeConnections(profiles);var ops=new NativeOperations(profiles,jobs);var requests=new AgentRequests(profiles,new ConnectionSetup(profiles,jobs),agents,jobs)){
             requests.nativeOperations(ops);requests.sessions(sessions);String principal=agents.trustedLocal(),session=UUID.randomUUID().toString();sessions.register(session,principal,System.currentTimeMillis()+300000);
             var draft=Profiles.JSON.createObjectNode().put("name","Agent stream").put("templateId","mongodb-native").put("url","mongodb://127.0.0.1:"+port);var options=draft.putObject("nativeOptions").put("database","agent_streams").put("topology",topology);if(topology.equals("replica_set"))options.put("replicaSet","cgraph");
             var profile=profiles.put(null,draft);String id=profile.path("id").asText(),collection="items_"+automatic;

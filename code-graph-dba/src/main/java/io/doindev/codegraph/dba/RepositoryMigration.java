@@ -4,11 +4,22 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
 
 /**
- * One-way migration from project database bindings ({@code project-contexts.json}) to repository
+ * One-way migration from the retired project database bindings ({@code project-contexts.json}) to repository
  * assignments on connection profiles. Idempotent: connections that already have a repository are left alone.
+ * The old file is only read, never changed.
  */
 final class RepositoryMigration {
     private RepositoryMigration() {}
+
+    static int fromBindingsFile(Repositories repositories, Profiles profiles, java.nio.file.Path file) {
+        try {
+            if (!java.nio.file.Files.isRegularFile(file) || java.nio.file.Files.size(file) > 1 << 20) return 0;
+            return fromBindings(repositories, profiles, Profiles.JSON.readTree(file.toFile()).path("bindings"));
+        } catch (Exception e) {
+            System.err.println("code-graph-dba: could not read legacy project bindings " + file + ": " + e.getMessage());
+            return 0;
+        }
+    }
 
     static int fromBindings(Repositories repositories, Profiles profiles, JsonNode bindings) {
         int assigned = 0;

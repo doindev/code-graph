@@ -32,7 +32,7 @@ final class AgentAccess {
     synchronized String trustedLocal(){
         if(!entries.has(TRUSTED_LOCAL_ID)){
             ObjectNode local=Profiles.JSON.createObjectNode().put("id",TRUSTED_LOCAL_ID).put("name","Trusted local agents").put("trustedLocal",true);
-            local.putArray("grants");local.putArray("contextGrants");local.putArray("readPolicies");
+            local.putArray("grants");local.putArray("readPolicies");
             ObjectNode next=entries.deepCopy();next.set(TRUSTED_LOCAL_ID,local);
             try{save(next);}catch(IOException e){throw new java.io.UncheckedIOException("Cannot initialize trusted local agent identity",e);}
             entries=next;
@@ -70,45 +70,16 @@ final class AgentAccess {
         ArrayNode result=Profiles.JSON.createArrayNode();for(JsonNode grant:agent.path("grants"))if(grant.path("connectionId").asText().equals(connection))grant.path("objects").forEach(o->result.add(o.deepCopy()));
         if(result.isEmpty())throw new SecurityException("Connection access denied");return result;
     }
-    synchronized boolean permits(String id,String connection){try{objects(id,connection);return true;}catch(SecurityException e){return false;}}
     synchronized void bindLegacyNames(Profiles profiles)throws IOException{ObjectNode next=entries.deepCopy();boolean changed=false;for(JsonNode agent:next)for(JsonNode grant:agent.path("grants"))if(!grant.has("connectionName")){try{((ObjectNode)grant).put("connectionName",profiles.get(grant.path("connectionId").asText()).path("name").asText());changed=true;}catch(IllegalArgumentException removed){}}if(changed){save(next);entries=next;}}
     synchronized void requireName(String id,String connection,String name){objects(id,connection);for(JsonNode grant:entries.path(id).path("grants"))if(grant.path("connectionId").asText().equals(connection)&&Profiles.nameKey(grant.path("connectionName").asText()).equals(Profiles.nameKey(name)))return;throw new SecurityException("Connection name is not granted; renamed connections need a reviewed grant");}
-    void requireObject(String id,String connection,String schema,String name){
-        for(JsonNode object:objects(id,connection))if(object.path("schema").asText().equals(schema)&&object.path("name").asText().equals(name))return;
-        throw new SecurityException("Object access denied; use an explicitly granted schema-qualified object");
-    }
-    ObjectNode contextGrants(String id,JsonNode grants,ProjectContexts contexts)throws IOException{
-        if(!grants.isArray()||grants.size()>128)throw new IllegalArgumentException("Maximum 128 project context grants");
-        ArrayNode checked=Profiles.JSON.createArrayNode();Set<String> ids=new HashSet<>();
-        for(JsonNode grant:grants){String binding=Profiles.text(grant,"bindingId",36);contexts.binding(binding);if(!ids.add(binding))throw new IllegalArgumentException("Duplicate binding grant");checked.addObject().put("bindingId",binding).put("requestLive",grant.path("requestLive").asBoolean(false));}
-        synchronized(this){if(!entries.has(id))throw new IllegalArgumentException("Unknown agent");ObjectNode next=entries.deepCopy();((ObjectNode)next.path(id)).set("contextGrants",checked);save(next);entries=next;return Profiles.JSON.createObjectNode().put("saved",true);}
-    }
-    synchronized void requireContext(String id,ObjectNode binding,boolean live){
-        if(!entries.has(id))throw new SecurityException("Agent revoked");
-        if(authorization.automatic)return;
-        // Permission to ask the human is not permission to execute SQL or read cached data.
-        if(live&&isTrustedLocal(id))return;
-        for(JsonNode grant:entries.path(id).path("contextGrants"))if(grant.path("bindingId").asText().equals(binding.path("id").asText())&&(!live||grant.path("requestLive").asBoolean()))return;
-        if(permitsRead(id,live?"query":"catalog",binding)||live&&permitsRead(id,"catalog",binding))return;
-        throw new SecurityException("Project database scope is not granted to this agent");
-    }
-    synchronized boolean permitsRead(String id,String capability,JsonNode binding){
+    /** Legacy connection-wide read policies saved by earlier versions; binding and environment policies no longer match anything. */
+    synchronized boolean permitsRead(String id,String capability,JsonNode target){
         JsonNode agent=entries.get(id);if(agent==null)return false;for(JsonNode policy:agent.path("readPolicies")){if(!policy.path("enabled").asBoolean(true))continue;String granted=policy.path("capability").asText();if(!granted.equals("*")&&!granted.equals(capability))continue;String scope=policy.path("scope").asText();
-            if(scope.equals("binding")&&policy.path("bindingId").asText().equals(binding.path("id").asText()))return true;
-            if(scope.equals("environment")&&!binding.path("legacyEnvironment").asBoolean()&&policy.path("projectId").asText().equals(binding.path("projectId").asText())&&policy.path("environment").asText().equals(binding.path("environment").asText()))return true;
-            if(scope.equals("connection")&&policy.path("connectionId").asText().equals(binding.path("connectionId").asText()))return true;
+            if(scope.equals("connection")&&policy.path("connectionId").asText().equals(target.path("connectionId").asText()))return true;
         }return false;
     }
-    synchronized ArrayNode effectiveForBinding(String id,JsonNode binding){ArrayNode out=Profiles.JSON.createArrayNode();for(String capability:List.of("catalog","connection_details","connection_test","metadata","ddl","query","plan"))if(authorization.automatic&&alive("agent:"+id)||permitsRead(id,capability,binding))out.add(capability);return out;}
-    synchronized ObjectNode permissions(String id,ProjectContexts contexts){ObjectNode out=Profiles.JSON.createObjectNode();ObjectNode a=agent(id);out.put("agentId",id).put("agentName",a.path("name").asText()).put("sharedLocalIdentity",isTrustedLocal(id));out.set("legacyGrants",a.path("grants").deepCopy());out.set("bindingGrants",a.path("contextGrants").deepCopy());out.set("readPolicies",a.path("readPolicies").deepCopy());ArrayNode effective=out.putArray("effectiveBindings");for(JsonNode b:contexts.state().path("bindings")){ArrayNode allowed=effectiveForBinding(id,b);if(!allowed.isEmpty())effective.addObject().put("bindingId",b.path("id").asText()).put("projectId",b.path("projectId").asText()).put("environment",b.path("environment").asText()).put("role",b.path("role").asText()).set("capabilities",allowed);}return out;}
-    synchronized ObjectNode grantRead(String id,String action,String capability,JsonNode target)throws IOException{
-        if(!entries.has(id))throw new SecurityException("Agent revoked");if(!Set.of("always_binding_read","always_environment_read","always_connection_read").contains(action))throw new IllegalArgumentException("Unsupported persistent read decision");
-        ObjectNode policy=Profiles.JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("scope",action.equals("always_environment_read")?"environment":action.equals("always_connection_read")?"connection":"binding").put("capability",action.equals("always_environment_read")?"*":capability).put("enabled",true).put("createdAt",System.currentTimeMillis());
-        if(policy.path("scope").asText().equals("binding"))policy.put("bindingId",Profiles.text(target,"id",36));else if(policy.path("scope").asText().equals("connection"))policy.put("connectionId",Profiles.text(target,"connectionId",36));else{if(target.path("legacyEnvironment").asBoolean())throw new IllegalArgumentException("Correct the legacy environment before granting an environment policy");policy.put("projectId",Profiles.text(target,"projectId",36)).put("environment",ProjectContexts.environment(Profiles.text(target,"environment",32)));}
-        ObjectNode next=entries.deepCopy();ObjectNode owner=(ObjectNode)next.path(id);ArrayNode policies=owner.has("readPolicies")?(ArrayNode)owner.path("readPolicies"):owner.putArray("readPolicies");if(policies.size()>=128)throw new IllegalArgumentException("Maximum 128 read policies per agent");for(JsonNode existing:policies)if(existing.path("scope").equals(policy.path("scope"))&&existing.path("capability").equals(policy.path("capability"))&&existing.path("bindingId").equals(policy.path("bindingId"))&&existing.path("connectionId").equals(policy.path("connectionId"))&&existing.path("projectId").equals(policy.path("projectId"))&&existing.path("environment").equals(policy.path("environment")))return existing.deepCopy();policies.add(policy);save(next);entries=next;return policy.deepCopy();
-    }
+    synchronized ObjectNode permissions(String id){ObjectNode out=Profiles.JSON.createObjectNode();ObjectNode a=agent(id);out.put("agentId",id).put("agentName",a.path("name").asText()).put("sharedLocalIdentity",isTrustedLocal(id));out.set("legacyGrants",a.path("grants").deepCopy());out.set("readPolicies",a.path("readPolicies").deepCopy());return out;}
     synchronized ObjectNode removePolicy(String agentId,String policyId)throws IOException{if(!entries.has(agentId))throw new IllegalArgumentException("Unknown agent");ObjectNode next=entries.deepCopy();ArrayNode policies=(ArrayNode)next.path(agentId).path("readPolicies");boolean found=false;for(int i=policies.size()-1;i>=0;i--)if(policies.get(i).path("id").asText().equals(policyId)){policies.remove(i);found=true;}if(!found)throw new IllegalArgumentException("Unknown policy");save(next);entries=next;return Profiles.JSON.createObjectNode().put("removed",true);}
-    synchronized void removeBinding(String binding)throws IOException{ObjectNode next=entries.deepCopy();boolean changed=false;for(JsonNode raw:next){ObjectNode a=(ObjectNode)raw;for(String field:List.of("contextGrants","readPolicies"))if(a.path(field).isArray()){ArrayNode list=(ArrayNode)a.path(field);for(int i=list.size()-1;i>=0;i--)if(list.get(i).path("bindingId").asText().equals(binding)){list.remove(i);changed=true;}}}if(changed){save(next);entries=next;}}
     synchronized void removeConnection(String connection)throws IOException{ObjectNode next=entries.deepCopy();boolean changed=false;for(JsonNode raw:next){ObjectNode a=(ObjectNode)raw;for(String field:List.of("grants","readPolicies"))if(a.path(field).isArray()){ArrayNode list=(ArrayNode)a.path(field);for(int i=list.size()-1;i>=0;i--)if(list.get(i).path("connectionId").asText().equals(connection)){list.remove(i);changed=true;}}}if(changed){save(next);entries=next;}}
 
     private void save(ObjectNode next)throws IOException {byte[] bytes=Profiles.JSON.writeValueAsBytes(next);if(bytes.length>1_048_576)throw new IllegalArgumentException("Agent configuration too large");Path temp=Files.createTempFile(file.getParent(),"agents-",".tmp");try{Profiles.protect(temp);Files.write(temp,bytes);Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}finally{Files.deleteIfExists(temp);}}

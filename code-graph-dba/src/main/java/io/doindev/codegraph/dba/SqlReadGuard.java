@@ -16,10 +16,6 @@ final class SqlReadGuard {
     static String validate(String sql,java.util.function.BiConsumer<String,String> authorize) {
         return validate(sql,authorize,false);
     }
-    /** Local human sessions may invoke functions; agent policies remain deliberately narrower. */
-    static String validateBrowser(String sql) {
-        return validate(sql,(schema,name)->{},true);
-    }
     private static String validate(String sql,java.util.function.BiConsumer<String,String> authorize,boolean browser) {
         DbaLimits.sql(sql);
         try {

@@ -74,11 +74,11 @@ class NativeRedisStreamTest {
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Append").put("templateId","redis-native").put("url","redis://localhost:1").put("readOnly",false));
             try(var operations=new NativeOperations(profiles,jobs)){
                 var proposal=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Append").put("database","0").set("command",existing);
-                var review=operations.prepareBrowser("owner",proposal);assertTrue(review.path("mutation").asBoolean());assertFalse(review.path("eligiblePersistentRead").asBoolean());assertEquals(1,operations.telemetry().path("retainedReviews").asInt());
+                var review=NativeReview.prepare(operations,"owner",proposal);assertTrue(review.path("mutation").asBoolean());assertFalse(review.path("eligiblePersistentRead").asBoolean());
                 assertTrue(review.path("transactionNotice").asText().contains("NOMKSTREAM"));assertTrue(review.path("transactionNotice").asText().contains("recreation"));
-                assertThrows(SecurityException.class,()->operations.applyBrowser("other",review.path("id").asText()));
+                assertThrows(SecurityException.class,()->NativeReview.apply(operations,"other",review.path("id").asText()));
                 var changed=((ObjectNode)proposal).deepCopy();changed.withArray("command").set(3,TextNode.valueOf("7-0"));assertThrows(IllegalArgumentException.class,()->operations.validate(review,changed));
-                operations.discardBrowser("owner",review.path("id").asText());assertEquals(0,operations.telemetry().path("retainedReviews").asInt());
+                NativeReview.discard("owner",review.path("id").asText());assertEquals(0,operations.telemetry().path("retainedReviews").asInt());
                 profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("readOnly",true));assertThrows(IllegalArgumentException.class,()->operations.prepare(proposal));
             }
         }
@@ -101,9 +101,9 @@ class NativeRedisStreamTest {
         try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var connections=new Connections(profiles);var jobs=new QueryJobs(connections,new DbaConfig(root,128L<<20,2,100,100,10),_->true);var operations=new NativeOperations(profiles,jobs)){
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Streams").put("templateId","redis-native").put("url","redis://localhost:1").put("readOnly",false));
             var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Streams").put("database","0");input.set("command",command("XREADGROUP","GROUP","g","c","COUNT","2","STREAMS","s",">"));
-            var review=operations.prepareBrowser("owner",input);assertTrue(review.path("mutation").asBoolean());assertFalse(review.path("eligiblePersistentRead").asBoolean());assertEquals("g",review.path("streamScope").path("group").asText());
-            assertThrows(SecurityException.class,()->operations.applyBrowser("other",review.path("id").asText()));
-            var changed=input.deepCopy();changed.withArray("command").set(3,TextNode.valueOf("other"));assertThrows(IllegalArgumentException.class,()->operations.validate(review,changed));operations.discardBrowser("owner",review.path("id").asText());
+            var review=NativeReview.prepare(operations,"owner",input);assertTrue(review.path("mutation").asBoolean());assertFalse(review.path("eligiblePersistentRead").asBoolean());assertEquals("g",review.path("streamScope").path("group").asText());
+            assertThrows(SecurityException.class,()->NativeReview.apply(operations,"other",review.path("id").asText()));
+            var changed=input.deepCopy();changed.withArray("command").set(3,TextNode.valueOf("other"));assertThrows(IllegalArgumentException.class,()->operations.validate(review,changed));NativeReview.discard("owner",review.path("id").asText());
             var limited=jobs.new Job("agent:fixture",profile.path("id").asText());limited.rowLimit=1;
             assertThrows(IllegalArgumentException.class,()->NativeRedisStreams.execute(null,target(),input.path("command"),limited,()->fail("Admission precedes authority/connection")));
             limited.rowLimit=100;limited.cancelled=true;assertThrows(java.util.concurrent.CancellationException.class,()->NativeRedisStreams.execute(null,target(),input.path("command"),limited,()->fail("Cancelled job cannot open a connection")));

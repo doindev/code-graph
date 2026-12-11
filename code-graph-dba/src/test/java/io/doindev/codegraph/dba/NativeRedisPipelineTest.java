@@ -46,10 +46,10 @@ class NativeRedisPipelineTest {
         try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,10),_->true);var ops=new NativeOperations(profiles,jobs)){
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Redis").put("templateId","redis-native").put("url","redis://localhost:1").put("readOnly",false));
             var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Redis").put("database","0");input.set("command",batch("a"));
-            var review=ops.prepareBrowser("owner",input);assertFalse(review.path("eligiblePersistentRead").asBoolean());assertTrue(review.path("transactionNotice").asText().contains("not transactions"));
-            assertThrows(SecurityException.class,()->ops.applyBrowser("other",review.path("id").asText()));
+            var review=NativeReview.prepare(ops,"owner",input);assertFalse(review.path("eligiblePersistentRead").asBoolean());assertTrue(review.path("transactionNotice").asText().contains("not transactions"));
+            assertThrows(SecurityException.class,()->NativeReview.apply(ops,"other",review.path("id").asText()));
             input.withObject("command").withArray("pipeline").addArray().add("TTL").add("a");assertThrows(IllegalArgumentException.class,()->ops.validate(review,input));
-            ops.discardBrowser("owner",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            NativeReview.discard("owner",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
             var limited=jobs.new Job("agent:fixture",profile.path("id").asText());limited.rowLimit=1;
             assertThrows(IllegalArgumentException.class,()->NativeRedisPipelines.execute(null,target("standalone"),input.path("command"),limited,()->fail("No dispatch")));
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("readOnly",true));assertThrows(IllegalArgumentException.class,()->ops.prepare(input));

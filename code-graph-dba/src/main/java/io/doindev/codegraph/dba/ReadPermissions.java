@@ -30,7 +30,7 @@ final class ReadPermissions {
             String connection=Profiles.text(s,"connectionId",36),level=Profiles.text(s,"level",20);ObjectNode profile=profiles.get(connection);
             String vendor=profile.path("templateId").asText();if(!ReadQueries.VENDORS.contains(vendor))throw new IllegalArgumentException("This connection has no verified SELECT permission adapter");
             if(!Set.of("connection","database","schema","object").contains(level))throw new IllegalArgumentException("Unknown permission scope");
-            ObjectNode v=Profiles.JSON.createObjectNode().put("connectionId",connection).put("level",level).put("profileRevision",ProjectContexts.profileRevision(profile));
+            ObjectNode v=Profiles.JSON.createObjectNode().put("connectionId",connection).put("level",level).put("profileRevision",Hashes.revision(profile));
             if(!level.equals("connection"))v.put("database",name(s,"database"));else if(s.has("database"))throw new IllegalArgumentException("Connection scope must not include a database");
             if(Set.of("schema","object").contains(level)){
                 String schema=name(s,"schema");if(Set.of("mysql","mariadb").contains(vendor)&&!schema.equals(v.path("database").asText()))throw new IllegalArgumentException("MySQL/MariaDB schema must equal database");v.put("schema",schema);
@@ -51,7 +51,7 @@ final class ReadPermissions {
     }
     private boolean current(JsonNode selector,JsonNode scope){
         if(!selector.path("connectionId").equals(scope.path("connectionId")))return false;
-        try{return selector.path("profileRevision").asText().equals(ProjectContexts.profileRevision(profiles.get(selector.path("connectionId").asText())));}catch(IllegalArgumentException removed){return false;}
+        try{return selector.path("profileRevision").asText().equals(Hashes.revision(profiles.get(selector.path("connectionId").asText())));}catch(IllegalArgumentException removed){return false;}
     }
     static boolean covers(JsonNode selector,ReadQueries.Relation relation){
         String level=selector.path("level").asText();if(level.equals("connection"))return true;
@@ -72,47 +72,6 @@ final class ReadPermissions {
         }
         return proof;
     }
-    ArrayNode catalogMatch(String principal,String session,JsonNode scope,String object){
-        return catalogMatch(active(principal,session,scope),scope,object);
-    }
-    ArrayNode catalogMatch(List<ObjectNode> policies,JsonNode scope,String object){
-        if(!object.isEmpty())return match(policies,scope,List.of(new ReadQueries.Relation(scope.path("database").asText(),scope.path("schema").asText(),object)));
-        ArrayNode proof=Profiles.JSON.createArrayNode();
-        for(ObjectNode p:policies)for(JsonNode s:p.path("selectors"))if(current(s,scope)&&intersects(s,scope)){
-            proof.addObject().put("id",p.path("id").asText()).put("revision",p.path("revision").asLong());break;
-        }
-        return proof.isEmpty()?null:proof;
-    }
-    ArrayNode catalogMatch(String principal,String session,JsonNode scope,JsonNode catalog){
-        return catalogMatch(active(principal,session,scope),scope,catalog);
-    }
-    ArrayNode catalogMatch(List<ObjectNode> policies,JsonNode scope,JsonNode catalog){
-        String kind=catalog.path("kind").asText(),type=catalog.path("objectType").asText("table");
-        if(Set.of("function","procedure","database").contains(type)){
-            JsonNode selected=scope;if(type.equals("database")){ObjectNode copy=scope.deepCopy();copy.put("schema","");selected=copy;}
-            return match(policies,selected,List.of());
-        }
-        if(!Set.of("databases","schemas").contains(kind))return catalogMatch(policies,scope,catalog.path("object").asText());
-        ArrayNode proof=Profiles.JSON.createArrayNode();for(ObjectNode p:policies)for(JsonNode s:p.path("selectors"))if(current(s,scope)&&(kind.equals("databases")||s.path("level").asText().equals("connection")||s.path("database").equals(scope.path("database")))){
-            proof.addObject().put("id",p.path("id").asText()).put("revision",p.path("revision").asLong());break;
-        }
-        return proof.isEmpty()?null:proof;
-    }
-    static String metadataObject(JsonNode row){
-        String kind=row.path("kind").asText();return kind.isEmpty()||Set.of("table","base_table","view","materialized_view","foreign_table","partitioned_table").contains(kind)?row.path("name").asText():"";
-    }
-    boolean coveredByProof(String principal,String session,JsonNode scope,JsonNode proof,ReadQueries.Relation relation){
-        require(principal,session,proof);List<ObjectNode> selected=store.readEntries(principal).stream().filter(p->{for(JsonNode used:proof)if(used.path("id").equals(p.path("id")))return true;return false;}).toList();
-        return match(selected,scope,List.of(relation))!=null;
-    }
-    private boolean parentCovered(String principal,String session,JsonNode scope,JsonNode proof,String database,String schema){
-        require(principal,session,proof);for(ObjectNode p:store.readEntries(principal))for(JsonNode used:proof)if(used.path("id").equals(p.path("id")))for(JsonNode s:p.path("selectors"))if(current(s,scope)&&
-            (s.path("level").asText().equals("connection")||s.path("database").asText().equals(database)&&(schema.isEmpty()||!s.has("schema")||s.path("schema").asText().equals(schema))))return true;
-        return false;
-    }
-    static boolean intersects(JsonNode s,JsonNode scope){
-        return s.path("level").asText().equals("connection")||(s.path("database").equals(scope.path("database"))&&(scope.path("schema").asText().isEmpty()||!s.has("schema")||s.path("schema").equals(scope.path("schema"))));
-    }
     void require(String principal,String session,JsonNode proof){
         if(!agents.alive("agent:"+principal)||!store.sessions.alive(session,principal))throw new SecurityException("SELECT permission session ended");
         List<ObjectNode> current=store.readEntries(principal);
@@ -120,20 +79,8 @@ final class ReadPermissions {
         for(JsonNode used:proof){
             ObjectNode p=current.stream().filter(v->v.path("id").equals(used.path("id"))).findFirst().orElseThrow(()->new SecurityException("SELECT permission revoked"));
             if(!p.path("enabled").asBoolean()||p.path("revision").asLong()!=used.path("revision").asLong()||p.has("session")&&!p.path("session").asText().equals(session))throw new SecurityException("SELECT permission changed; request authorization again");
-            for(JsonNode s:p.path("selectors"))if(!s.path("profileRevision").asText().equals(ProjectContexts.profileRevision(profiles.get(s.path("connectionId").asText()))))throw new SecurityException("Permission connection changed");
+            for(JsonNode s:p.path("selectors"))if(!s.path("profileRevision").asText().equals(Hashes.revision(profiles.get(s.path("connectionId").asText()))))throw new SecurityException("Permission connection changed");
         }
-    }
-    void filterMetadata(String principal,String session,JsonNode scope,JsonNode catalog,JsonNode proof,ObjectNode result){
-        if(!catalog.path("object").asText().isEmpty()&&!Set.of("databases","schemas").contains(catalog.path("kind").asText())||catalog.path("objectType").asText().equals("database"))return;
-        JsonNode columns=result.path("columns");int table=-1,schema=-1,databaseColumn=-1;
-        for(int i=0;i<columns.size();i++){String name=columns.get(i).path("label").asText(columns.get(i).path("name").asText(columns.get(i).asText())).toLowerCase(Locale.ROOT);if(name.equals("table_name"))table=i;if(name.equals("table_schema")||name.equals("schema_name"))schema=i;if(name.equals("database_name"))databaseColumn=i;}
-        if(table<0&&databaseColumn<0&&schema<0)throw new SecurityException("Metadata projection cannot be safely filtered");
-        ArrayNode rows=(ArrayNode)result.path("rows");int removed=0;int fetched=rows.size();
-        for(int i=rows.size()-1;i>=0;i--){JsonNode row=rows.get(i);String sn=schema<0?scope.path("schema").asText():row.path(schema).asText();
-            String db=databaseColumn>=0?row.path(databaseColumn).asText():Set.of("postgresql","oracle").contains(scope.path("vendor").asText())?scope.path("database").asText():sn;
-            if(!(table<0?parentCovered(principal,session,scope,proof,db,schema<0?"":sn):coveredByProof(principal,session,scope,proof,new ReadQueries.Relation(db,sn,row.path(table).asText())))){rows.remove(i);removed++;}
-        }
-        result.put("rowCount",rows.size()).put("permissionFiltered",true).put("nextOffset",catalog.path("offset").asInt()+fetched);if(removed>0)result.put("coverage","Only objects covered by active SELECT permissions; server result limits still apply");
     }
     void used(String principal,JsonNode proof,String operation){for(JsonNode p:proof)store.auditUse(p.path("id").asText()+":"+p.path("revision").asLong(),principal,operation);store.touchReads(principal,proof);}
 }

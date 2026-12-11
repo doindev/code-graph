@@ -7,7 +7,6 @@ import java.util.*;
 /** One bounded, escaped presentation shared by desktop and browser notifications. */
 final class ApprovalPresentation {
     private ApprovalPresentation(){}
-    static boolean complex(JsonNode r){return Set.of("connection_create","connection_update").contains(r.path("type").asText())||r.path("requiresDriverInstall").asBoolean();}
     static ObjectNode safe(JsonNode source){
         ObjectNode out=Profiles.JSON.createObjectNode();
         for(String key:List.of("id","type","agentId","agentName","identityNotice","operation","permissionScope","approvalChoices","selectPermission","purpose","detail","project","projectId","environment","role","connectionName","database","schema","before","after","target","sql","parameters","classification","mutation","destructive","eligiblePersistentRead","scopeNotice","transactionNotice","expiresAt","requiresDriverInstall","statementCoverage","repositoryName"))

@@ -53,7 +53,7 @@ class NativeTopologyTest {
             var profile=profiles.put(null,draft);var target=NativeTarget.resolve(profile,Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","topology").put("database",options.path("database").asText()));
             String continuation="",primaryBefore="";
             try(var lease=clients.acquire(target.connectionId());var connection=NativeRedisSession.open(lease,target,5)){
-                primaryBefore=connection.serverInfo().lines().filter(line->line.startsWith("run_id:")).findFirst().orElseThrow();
+                primaryBefore=connection.sync().info("server").lines().filter(line->line.startsWith("run_id:")).findFirst().orElseThrow();
                 for(int i=0;i<100;i++)connection.sync().set(("cg:topology:"+i).getBytes(java.nio.charset.StandardCharsets.UTF_8),"value".getBytes());
                 if(topology.equals("sentinel"))assertEquals(1L,connection.sync().waitForReplication(1,5000));
                 var limits=new NativeReadExecutor.Limits(100,1<<20,5);
@@ -65,28 +65,12 @@ class NativeTopologyTest {
                     if(next.complete())break;cursor=next.cursor();continuation=cursor;
                 }
                 assertEquals(100,keys.size());
-                // Exercise the actual tree adapter across every primary, including empty MATCH batches.
-                try(var jdbc=new Connections(profiles);var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,5),_->true)){
-                    for(String pattern:List.of("cg:topology:*","cg:absent:*")){
-                        var treeKeys=new HashSet<String>();String treeCursor="0";boolean complete=false;
-                        for(int page=0;page<200;page++){
-                            var request=Profiles.JSON.createObjectNode().put("kind","native_keys").put("pattern",pattern).put("offset",treeCursor);
-                            var tree=NativeMetadataTree.load(lease,target,request,jobs.new Job("human",target.connectionId()));
-                            assertFalse(tree.path("inventoryComplete").asBoolean());
-                            tree.path("nodes").forEach(node->treeKeys.add(node.path("key").asText()));
-                            if(tree.path("scanComplete").asBoolean()){complete=true;break;}
-                            assertTrue(tree.has("nextOffset"),tree.toString());treeCursor=tree.path("nextOffset").asText();
-                        }
-                        assertTrue(complete);assertEquals(pattern.equals("cg:topology:*")?100:0,treeKeys.size());
-                    }
-                }
                 {
                     String token=continuation;assertTrue(token.startsWith("cg1."));
                     assertThrows(IllegalArgumentException.class,()->connection.scan(token+"x",io.lettuce.core.ScanArgs.Builder.limit(4)));
                     if(topology.equals("cluster")){var altered=new NativeTarget(target.transport(),target.connectionId(),target.connectionName(),"1","",topology);assertThrows(IllegalArgumentException.class,()->NativeRedisSession.open(lease,altered,5));}
                     try(var next=NativeRedisSession.open(lease,target,5)){assertNotNull(next.scan(token,io.lettuce.core.ScanArgs.Builder.limit(4)));}
                 }
-                var snapshot=NativeSchemaObservations.capture(lease,target,"snapshot",100,1<<20,10,0,()->false);assertFalse(snapshot.path("objects").isEmpty());assertFalse(snapshot.path("inventoryComplete").asBoolean());
             }
             if(topology.equals("sentinel")){
                 try(var lease=clients.acquire(target.connectionId());var sentinel=lease.redis.connectSentinel()){
@@ -95,7 +79,7 @@ class NativeTopologyTest {
                 boolean changed=false;long until=System.nanoTime()+45_000_000_000L;
                 while(System.nanoTime()<until&&!changed){
                     try(var lease=clients.acquire(target.connectionId());var connection=NativeRedisSession.open(lease,target,2)){
-                        String current=connection.serverInfo().lines().filter(line->line.startsWith("run_id:")).findFirst().orElseThrow();
+                        String current=connection.sync().info("server").lines().filter(line->line.startsWith("run_id:")).findFirst().orElseThrow();
                         if(!current.equals(primaryBefore)){String stale=continuation;assertThrows(IllegalArgumentException.class,()->connection.scan(stale,io.lettuce.core.ScanArgs.Builder.limit(4)));assertArrayEquals("value".getBytes(),connection.sync().get("cg:topology:4".getBytes()));changed=true;}
                     }catch(io.lettuce.core.RedisException recovering){/* bounded failover window; never retry writes */}
                     if(!changed)Thread.sleep(200);

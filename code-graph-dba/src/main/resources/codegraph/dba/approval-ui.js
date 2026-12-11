@@ -3,7 +3,7 @@ import {ApprovalClient} from './approval-client.js';
 import {lucide} from './tree-icons.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const kindName=s=>s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
-export function installApprovalUI({api,button,reviewConnection,only=null}){
+export function installApprovalUI({api,button,only=null}){
   const dialog=el('dialog',undefined,'agent-approval-dialog');dialog.id='agent-approval-dialog';dialog.setAttribute('aria-labelledby','agent-approval-title');
   const title=el('h2','Agent database approvals');title.id='agent-approval-title';
   const error=el('p','','context-error');error.setAttribute('role','alert');
@@ -16,7 +16,7 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
   function render(request){
     list.replaceChildren();list.dataset.job=JSON.stringify(request?.job??null);if(!request){list.append(el('p','No pending agent database requests.'));return;}
     const row=el('article',undefined,'approval-request');row.dataset.approval=request.id;
-    const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':request.type?.startsWith('binding_')?'link':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));row.append(h);
+    const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));row.append(h);
     row.append(el('p','Agent: '+(request.agentName||request.agentId)+' · '+request.state),el('p',request.purpose||''),el('p',[request.repositoryName,request.project,request.environment,request.role,request.connectionName,request.database,request.schema].filter(Boolean).join(' · ')));
     if(request.environment){const environment=el('p','Environment: '+request.environment.toUpperCase(),'approval-environment');environment.dataset.environment=request.environment;row.append(environment);}
     if(request.operation)row.append(el('p','Category: '+request.operation.category+' · '+request.operation.reason),el('p',request.operation.limitations||''));
@@ -34,17 +34,10 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
     row.append(el('p','Choosing an approval action confirms the exact request, target, and displayed risks.'));
     const actions=el('div',undefined,'approval-actions');
     // The explicit approval click is the acknowledgement; rendering or dismissing is not.
-    const decide=async(action,extra={})=>{if(extra.saveUntested&&!confirm('Save without a successful connection test?'))return;const outcome=await api('/approvals/'+request.id,'POST',{action,acknowledged:action!=='reject',...extra});render(outcome);client.leases.delete(request.id);client.active=null;active=null;await refresh();await present();};
+    const decide=async(action,extra={})=>{const outcome=await api('/approvals/'+request.id,'POST',{action,acknowledged:action!=='reject',...extra});render(outcome);client.leases.delete(request.id);client.active=null;active=null;await refresh();await present();};
     const reject=el('button','Deny');reject.onclick=safely(()=>decide('reject'));actions.append(reject);
     const add=(text,action,extra={})=>{const b=el('button',text);b.onclick=safely(()=>decide(action,extra));actions.append(b);};
-    if(['connection_create','connection_update'].includes(request.type)){
-      const edit=el('button','Review / edit proposal');edit.onclick=safely(async()=>{editing=true;dialog.close();await reviewConnection(request,async()=>{editing=false;await client.release(request.id).catch(()=>{});active=null;queued.unshift(request.id);await present();});});actions.append(edit);
-      if(request.requiresDriverInstall)row.append(el('p','Review and explicitly install or select the requested JDBC driver before testing or approval.'));
-      else{
-        const test=el('button','Test proposal');test.onclick=safely(async()=>{await api('/approvals/'+request.id+'/test','POST',{});await refresh();});actions.append(test);
-        add('Apply after successful test','approve_once');add('Save untested','approve_once',{saveUntested:true});
-      }
-    }else{
+    {
       add('Allow once','approve_once');
       if(request.selectPermission){
         const selectRead=el('button','Allow SELECTs…');selectRead.disabled=!request.selectPermission.eligible;selectRead.title=request.selectPermission.reason||'';
@@ -65,7 +58,7 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
         split.addEventListener('keydown',event=>{const items=[...menu.querySelectorAll('button')];if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();dismiss();arrow.focus();}else if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)&&!menu.hidden){event.preventDefault();let i=items.indexOf(document.activeElement);i=event.key==='Home'?0:event.key==='End'?items.length-1:(i+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;items[i]?.focus();}});
         split.addEventListener('focusout',event=>{if(!split.contains(event.relatedTarget))dismiss();});
         split.append([...actions.children].find(b=>b.textContent==="Allow once"),arrow,menu);reject.after(split);
-      }else if(request.eligiblePersistentRead){add('Always allow this read',request.projectId?'always_binding_read':'always_connection_read');}
+      }
     }
     row.append(actions);list.append(row);countdown();
   }

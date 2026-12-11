@@ -275,7 +275,7 @@ $('skills-install-all').onclick=safe(()=>skillAction('install','all',null,false)
 async function initialize(){
   const session=await api('/bootstrap','POST',{});csrf=session.csrf;
   $('yolo-warning').hidden=session.approvalMode!=='yolo';
-  installApprovalUI({api,button:$('agent-approvals'),reviewConnection:(request,done)=>editor.openProposal(request,done)});
+  installApprovalUI({api,button:$('agent-approvals')});
   installDriverDownloadSettings({api,toast});
   const section=location.hash.slice(1);
   await show(loaders[section]?section:'repositories');

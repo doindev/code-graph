@@ -31,8 +31,7 @@ class ReadPermissionsHttpTest {
                     assertEquals(200,DbaTest.request(client,base,path+"/"+policyId,"PUT",changed,cookie,csrf).statusCode());
                     assertEquals(409,DbaTest.request(client,base,path+"/"+policyId,"PUT",changed,cookie,csrf).statusCode());
                     assertEquals(400,DbaTest.request(client,base,path,"POST",input.deepCopy().put("unexpected",true),cookie,csrf).statusCode());
-                    var settings=runtime.agentCall(principal,"test-session","dba_get_my_permissions",Profiles.JSON.createObjectNode());assertEquals(1,settings.path("reusablePolicies").size());
-                    assertThrows(IllegalArgumentException.class,()->runtime.agentCall(principal,"test-session","dba_create_read_permission",input));
+                    var settings=Profiles.JSON.readTree(DbaTest.request(client,base,"/api/dba/agents/"+principal+"/permissions","GET",null,cookie,csrf).body());assertEquals(1,settings.path("reusablePolicies").size(),settings.toString());
                     var sessions=DbaTest.request(client,base,"/api/dba/agents/"+principal+"/read-sessions","GET",null,cookie,csrf);assertEquals(200,sessions.statusCode());assertFalse(sessions.body().contains("test-session"));
                 }else{
                     var response=DbaTest.request(client,base,"/api/dba/agents/"+principal+"/permissions","GET",null,cookie,csrf);var policies=Profiles.JSON.readTree(response.body()).path("reusablePolicies");

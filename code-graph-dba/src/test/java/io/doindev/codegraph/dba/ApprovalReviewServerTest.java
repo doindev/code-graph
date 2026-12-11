@@ -14,19 +14,29 @@ class ApprovalReviewServerTest {
     @TempDir Path root;
     DbaRuntime runtime;
     HttpClient client;
-    String principal,requestId,base,cookie,csrf,tab,lease;
+    String principal,requestId,base,cookie,csrf,tab,lease,connection;
+    final DbaTest.MemoryVault vault=new DbaTest.MemoryVault();
     ApprovalBroker broker;
     ApprovalReviewServer review;
     @BeforeEach void start()throws Exception {
-        var vault=new DbaTest.MemoryVault();
         try(var profiles=new Profiles(root,vault)){principal=new AgentAccess(root).create(Profiles.JSON.createObjectNode().put("name","fixture agent").set("grants",Profiles.JSON.createArrayNode()),profiles).path("id").asText();}
         runtime=new DbaRuntime(new DbaConfig(root,64L<<20,2,100,100,5,60,"browser"),vault,true,new ApprovalBrokerTest.FakeDesktop(){public boolean available(){return false;}});
         client=HttpClient.newHttpClient();
-        ObjectNode input=Profiles.JSON.createObjectNode().put("requestId","test-request").put("purpose","Review a disposable H2 connection");
-        input.set("profile",new DbaTest().input().put("password","never-return-this"));
-        requestId=runtime.agentCall(principal,"dba_request_connection_create",input).path("id").asText();
+        connection=connection(runtime);
+        requestId=pending(runtime,"test-request","DELETE FROM PUBLIC.ITEMS");
         var bf=DbaRuntime.class.getDeclaredField("broker");bf.setAccessible(true);broker=(ApprovalBroker)bf.get(runtime);
         var rf=DbaRuntime.class.getDeclaredField("reviewServer");rf.setAccessible(true);review=(ApprovalReviewServer)rf.get(runtime);
+    }
+    /** A disposable H2 connection whose stored secret must never reach a review page. */
+    String connection(DbaRuntime runtime)throws Exception{
+        var repo=runtime.repositories().add(Profiles.JSON.createObjectNode().put("path",Files.createDirectories(root.resolve("app")).toString()).put("name","review-app"));
+        return runtime.profiles().put(null,new DbaTest().input().put("name","review-h2").put("templateId","h2").put("password","never-return-this").put("repositoryId",repo.path("id").asText()).put("environment","DEV")).path("id").asText();
+    }
+    /** Queues one exact SQL approval without blocking, as the blocking agent tools do internally. */
+    String pending(DbaRuntime runtime,String request,String sql)throws Exception{
+        var field=DbaRuntime.class.getDeclaredField("approvals");field.setAccessible(true);
+        ObjectNode input=Profiles.JSON.createObjectNode().put("connectionId",connection).put("connectionName","review-h2").put("sql",sql).put("purpose","Review server fixture").put("requestId",request);
+        return ((ApprovalQueue)field.get(runtime)).request(principal,input).path("approvalId").asText();
     }
     @AfterEach void stop(){if(runtime!=null)runtime.close();if(client!=null)client.close();}
     HttpResponse<String> send(String path,String method,JsonNode body,boolean authenticated)throws Exception {
@@ -77,32 +87,8 @@ class ApprovalReviewServerTest {
     }
     @Test void pairingCodeRequiresCorrectOrigin(){
         assertThrows(SecurityException.class,()->ApprovalReviewServer.requireRoute("/api/dba/connections","POST",requestId));
-        assertDoesNotThrow(()->ApprovalReviewServer.requireRoute("/api/dba/approvals/"+requestId+"/draft","PUT",requestId));
-    }
-    @Test void detailedReviewTestsEditsAndApprovesOnlyItsExactProposal()throws Exception{
-        pair(true);claim();
-        String path="/api/dba/approvals/"+requestId;
-        var loaded=send(path+"/draft","GET",null,true);
-        assertEquals(200,loaded.statusCode(),loaded.body());assertFalse(loaded.body().contains("never-return-this"));
-        ObjectNode draft=(ObjectNode)Profiles.JSON.readTree(loaded.body());draft.put("name","Reviewed in temporary site").put("confirmDriverEffects",true);
-        var started=send(path+"/test-draft","POST",draft,true);
-        assertEquals(202,started.statusCode(),started.body());
-        String job=Profiles.JSON.readTree(started.body()).path("id").asText();JsonNode status=null;
-        for(int i=0;i<100;i++){status=Profiles.JSON.readTree(send("/api/dba/jobs/"+job,"GET",null,true).body());if(Set.of("complete","failed","cancelled").contains(status.path("state").asText()))break;Thread.sleep(25);}
-        assertEquals("complete",status.path("state").asText(),status.toString());
-        draft.put("receipt",status.path("result").path("receipt").asText());
-        assertEquals(200,send(path+"/draft","PUT",draft,true).statusCode());
-        // The old lease cannot approve even though it is the same browser session.
-        assertTrue(Set.of(400,403).contains(send(path,"POST",Profiles.JSON.createObjectNode().put("action","approve_once").put("acknowledged",true),true).statusCode()));
-        claim();
-        String correctCsrf=csrf;csrf="wrong";
-        assertEquals(403,send(path,"POST",Profiles.JSON.createObjectNode().put("action","approve_once").put("acknowledged",true),true).statusCode());csrf=correctCsrf;
-        var applied=send(path,"POST",Profiles.JSON.createObjectNode().put("action","approve_once").put("acknowledged",true),true);
-        assertEquals(200,applied.statusCode(),applied.body());assertEquals("complete",Profiles.JSON.readTree(applied.body()).path("state").asText());
-        assertFalse(applied.body().contains("never-return-this"));
-        assertNotEquals(200,send(path,"POST",Profiles.JSON.createObjectNode().put("action","approve_once").put("acknowledged",true),true).statusCode());
-        // Reload uses the scoped cookie, never another capability token.
-        assertEquals(requestId,Profiles.JSON.readTree(send("/api/dba/session","GET",null,true).body()).path("requestId").asText());
+        assertDoesNotThrow(()->ApprovalReviewServer.requireRoute("/api/dba/approvals/"+requestId+"/claim","POST",requestId));
+        assertThrows(SecurityException.class,()->ApprovalReviewServer.requireRoute("/api/dba/approvals/"+requestId+"/draft","PUT",requestId));
     }
     @Test void wrongOriginAndUnrelatedJobAreRejected()throws Exception{
         pair(false);claim();
@@ -124,9 +110,7 @@ class ApprovalReviewServerTest {
         try(var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
             var futures=new ArrayList<java.util.concurrent.Future<?>>();
             for(int i=0;i<48;i++){int n=i;futures.add(workers.submit(()->{
-                ObjectNode input=Profiles.JSON.createObjectNode().put("requestId","capacity-"+n).put("purpose","Bounded queue test");
-                input.set("profile",new DbaTest().input().put("name","Capacity "+n));
-                try{runtime.agentCall(principal,"dba_request_connection_create",input);admitted.incrementAndGet();}
+                try{pending(runtime,"capacity-"+n,"DELETE FROM PUBLIC.ITEMS WHERE ID="+n);admitted.incrementAndGet();}
                 catch(IllegalArgumentException expected){assertTrue(expected.getMessage().contains("queue is full"),expected.getMessage());}
                 return null;
             }));}
@@ -134,12 +118,11 @@ class ApprovalReviewServerTest {
         }
         assertEquals(31,admitted.get(),"The existing fixture request plus new requests must total at most 32");
     }
-    @Test void desktopOnlyRuntimeHandsComplexReviewToScopedBrowser()throws Exception{
+    /** Desktop "Custom selection…" for SELECT permissions hands the exact request to a scoped browser review. */
+    @Test void desktopOnlyRuntimeHandsCustomSelectionToScopedBrowser()throws Exception{
         runtime.close();var desktop=new ApprovalBrokerTest.FakeDesktop();
-        runtime=new DbaRuntime(new DbaConfig(root,64L<<20,2,100,100,5,60,"desktop"),new DbaTest.MemoryVault(),false,desktop);
-        ObjectNode input=Profiles.JSON.createObjectNode().put("requestId","desktop-only").put("purpose","No main DBA UI");
-        input.set("profile",new DbaTest().input().put("name","Desktop-only proposal"));
-        requestId=runtime.agentCall(principal,"dba_request_connection_create",input).path("id").asText();
+        runtime=new DbaRuntime(new DbaConfig(root,64L<<20,2,100,100,5,60,"desktop"),vault,false,desktop);
+        requestId=pending(runtime,"desktop-only","SELECT 1");
         for(int i=0;i<100&&desktop.detailed==null;i++)Thread.sleep(20);
         assertNotNull(desktop.detailed);desktop.detailed.run();
         for(int i=0;i<100&&desktop.launched==null;i++)Thread.sleep(20);
@@ -149,7 +132,8 @@ class ApprovalReviewServerTest {
         assertEquals(200,send("/api/dba/approvals/presence","POST",Profiles.JSON.createObjectNode().put("tabId",tab).put("visible",true).put("polling",true),true).statusCode());
         claim();
         assertEquals(403,send("/dba","GET",null,true).statusCode());
-        var decision=send("/api/dba/approvals/"+requestId,"POST",Profiles.JSON.createObjectNode().put("action","approve_once").put("acknowledged",true).put("saveUntested",true),true);
-        assertEquals(200,decision.statusCode(),decision.body());assertEquals("complete",Profiles.JSON.readTree(decision.body()).path("state").asText());
+        var decision=send("/api/dba/approvals/"+requestId,"POST",Profiles.JSON.createObjectNode().put("action","approve_once").put("acknowledged",true),true);
+        assertEquals(200,decision.statusCode(),decision.body());assertNotEquals("awaiting_approval",Profiles.JSON.readTree(decision.body()).path("state").asText());
+        assertFalse(decision.body().contains("never-return-this"));
     }
 }

@@ -126,7 +126,6 @@ final class ReusableApprovals implements AutoCloseable {
         }
         invalidate("connectionId", id);
     }
-    synchronized void invalidateBinding(String id) { invalidate("bindingId", id); }
     private void invalidate(String field, String id) {
         ArrayNode next = Profiles.JSON.createArrayNode(); for (JsonNode p : persistent) if (!p.path("scope").path(field).asText().equals(id)) next.add(p);
         if (next.size() != persistent.size()) { save(next); persistent = next; }
@@ -137,7 +136,7 @@ final class ReusableApprovals implements AutoCloseable {
     private static ObjectNode publicPolicy(JsonNode p) {
         ObjectNode out = p.deepCopy(); out.remove(List.of("fingerprint", "session")); if(p.has("scope"))out.set("scope", ApprovalScope.display(p.path("scope")));
         for(JsonNode selector:out.path("selectors"))((ObjectNode)selector).remove("profileRevision");
-        if (p.has("session")) out.put("sessionLabel", CatalogScanner.hash(p.path("session").asText()).substring(0, 12));
+        if (p.has("session")) out.put("sessionLabel", Hashes.hash(p.path("session").asText()).substring(0, 12));
         return out;
     }
     synchronized List<ObjectNode> readEntries(String principal){
