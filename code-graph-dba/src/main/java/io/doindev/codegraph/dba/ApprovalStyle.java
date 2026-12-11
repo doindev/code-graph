@@ -146,6 +146,50 @@ final class ApprovalStyle {
         }
     }
 
+    /** Dark popup matching the window (the platform popup is light and unbordered on the dark card). */
+    static JPopupMenu menu() {
+        JPopupMenu menu = new JPopupMenu();
+        menu.setBackground(SURFACE);
+        menu.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(LINE), new EmptyBorder(4, 0, 4, 0)));
+        return menu;
+    }
+
+    static JMenuItem item(String text) {
+        JMenuItem item = new JMenuItem(text) {
+            @Override protected void paintComponent(Graphics g) {
+                g.setColor(isArmed() && isEnabled() ? new Color(52, 72, 102) : SURFACE);
+                g.fillRect(0, 0, getWidth(), getHeight());
+                g.setColor(isEnabled() ? TEXT : SUBTLE);
+                g.setFont(getFont());
+                ((Graphics2D) g).setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                Insets in = getInsets();
+                FontMetrics fm = g.getFontMetrics();
+                g.drawString(getText(), in.left, (getHeight() - fm.getHeight()) / 2 + fm.getAscent());
+            }
+        };
+        item.setFont(item.getFont().deriveFont(Font.PLAIN, 13f));
+        item.setBorder(new EmptyBorder(7, 14, 7, 18));
+        item.setOpaque(true);
+        return item;
+    }
+
+    /** An HTML label that wraps at {@code width} pixels; CSS widths alone are not honoured reliably inside popups. */
+    static JLabel wrapped(String escapedHtml, int width) {
+        JLabel label = new JLabel("<html>" + escapedHtml + "</html>");
+        label.setFont(label.getFont().deriveFont(Font.PLAIN, 12f));
+        label.setBorder(new EmptyBorder(8, 14, 6, 14));
+        javax.swing.text.View view = (javax.swing.text.View) label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey);
+        if (view != null) {
+            view.setSize(width, 0);
+            Insets in = label.getInsets();
+            int w = (int) Math.ceil(Math.min(width, view.getPreferredSpan(javax.swing.text.View.X_AXIS)));
+            view.setSize(w, 0);
+            int h = (int) Math.ceil(view.getPreferredSpan(javax.swing.text.View.Y_AXIS));
+            label.setPreferredSize(new Dimension(w + in.left + in.right, h + in.top + in.bottom));
+        }
+        return label;
+    }
+
     static JLabel label(String text, float size, int style, Color color) {
         JLabel l = new JLabel(text);
         l.setForeground(color);
