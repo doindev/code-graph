@@ -43,6 +43,7 @@ public final class HttpServer implements AutoCloseable {
     private final VizServer viz;
     private final WorkspaceTools registry;
     private io.doindev.codegraph.dba.DbaRuntime dba;
+    private io.doindev.codegraph.mcp.activity.ActivityLogs.Opened activity;
     private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
     private final Thread shutdownHook=new Thread(this::close,"code-graph-http-shutdown");
 
@@ -121,6 +122,7 @@ public final class HttpServer implements AutoCloseable {
         CodeGraphMcpServer mcp = null;
         Server jetty = null;
         io.doindev.codegraph.dba.DbaRuntime dba = null;
+        io.doindev.codegraph.mcp.activity.ActivityLogs.Opened activity = null;
         try {
             if (dbaConfig != null) {
                 dba = new io.doindev.codegraph.dba.DbaRuntime(dbaConfig,vizPort>=0);
@@ -138,6 +140,10 @@ public final class HttpServer implements AutoCloseable {
                                     io.doindev.codegraph.mcp.DbaMcpTools.SESSION,
                                     java.util.Objects.toString(request.getAttribute(io.doindev.codegraph.mcp.DbaMcpTools.SESSION),""))))
                             .build();
+            activity = io.doindev.codegraph.mcp.activity.ActivityLogs.open(io.doindev.codegraph.mcp.activity.ActivityLogs.attribution(workspace, dba == null ? null : io.doindev.codegraph.mcp.ProjectContextBridge.repositoryAttribution(dba)));
+            CodeGraphMcpServer.recorder(activity.recorder());
+            if (dba != null && activity.recorder().log() != null) dba.activityLog(new io.doindev.codegraph.mcp.activity.ActivityLogEndpoint(activity));
+            if (dba != null) dba.skills(SkillDistribution.dbaSource());
             mcp = CodeGraphMcpServer.serve("code-graph", io.doindev.codegraph.mcp.BuildIdentity.version(), tools, transport);
 
             // dispatch requests onto virtual threads — tool calls block on graph queries
@@ -166,6 +172,7 @@ public final class HttpServer implements AutoCloseable {
                 String endpoint = "http://localhost:" + boundPort + MCP_ENDPOINT;
                 io.doindev.codegraph.viz.VizControl control = new WorkspaceVizControl(
                         workspace, registry, Analyzers.discover(), endpoint, vizAdmin);
+                if (dba != null) dba.directoryBrowser(path -> VizServer.listingJson(control.browse(path)));
                 viz = VizServer.start(control, java.net.InetAddress.getByName("127.0.0.1"), vizPort, dba);
                 System.err.println("code-graph-http: viz on http://127.0.0.1:" + viz.port() + "/"
                         + (vizAdmin ? " (actions enabled)" : " (read-only)"));
@@ -174,11 +181,13 @@ public final class HttpServer implements AutoCloseable {
             System.err.println("code-graph-http: project idle TTL " + projectTtl);
             HttpServer result = new HttpServer(jetty, connector, mcp, workspace, viz, registry);
             result.dba = dba;
+            result.activity = activity;
             Runtime.getRuntime().addShutdownHook(result.shutdownHook);
             return result;
         } catch (Exception e) {
             io.doindev.codegraph.dba.ShutdownResources.failure("HTTP startup",e);
             io.doindev.codegraph.dba.ShutdownResources.close("DBA runtime",dba);
+            if(activity!=null){if(CodeGraphMcpServer.recorder()==activity.recorder())CodeGraphMcpServer.recorder(null);io.doindev.codegraph.dba.ShutdownResources.close("MCP activity log",activity);}
             if(jetty!=null){Server failed=jetty;io.doindev.codegraph.dba.ShutdownResources.close("HTTP listener",failed::stop);}
             io.doindev.codegraph.dba.ShutdownResources.close("MCP server",mcp);
             io.doindev.codegraph.dba.ShutdownResources.close("visualization server",viz);
@@ -217,6 +226,7 @@ public final class HttpServer implements AutoCloseable {
         io.doindev.codegraph.dba.ShutdownResources.close("visualization server",viz);
         io.doindev.codegraph.dba.ShutdownResources.close("project registry",registry);
         io.doindev.codegraph.dba.ShutdownResources.close("workspace",workspace);
+        if(activity!=null){if(CodeGraphMcpServer.recorder()==activity.recorder())CodeGraphMcpServer.recorder(null);io.doindev.codegraph.dba.ShutdownResources.close("MCP activity log",activity);}
         if(Thread.currentThread()!=shutdownHook)try{Runtime.getRuntime().removeShutdownHook(shutdownHook);}catch(IllegalStateException ignored){}
         System.err.println("code-graph-http: shutdown cleanup finished");
     }

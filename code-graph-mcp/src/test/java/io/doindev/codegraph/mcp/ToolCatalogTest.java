@@ -10,9 +10,9 @@ class ToolCatalogTest {
     @Test void referenceComesFromAllDefinitionsWithoutStartingDba() {
         String reference=ToolReference.markdown();
         assertTrue(reference.contains("## `search_symbols`"));
-        assertTrue(reference.contains("## `dba_pair_editor`"));
-        assertTrue(reference.contains("## `dba_request_status`"));
-        assertTrue(reference.contains("deprecated"));
+        assertTrue(reference.contains("## `dba_execute`"));
+        assertTrue(reference.contains("## `dba_list_connections`"));
+        assertFalse(reference.contains("dba_release_job"));
         assertFalse(reference.contains("required by every other tool"));
     }
     private GraphTool tool(String name,String description,String schema) {

@@ -22,7 +22,8 @@ final class NativeProfile {
                 .put("templateId", input.path("templateId").asText()).put("transport", transport.id)
                 .put("url", url).put("color", ConnectionDraft.color(input));
         if (input.has("readOnly") && !input.path("readOnly").isBoolean()) throw new IllegalArgumentException("readOnly must be a boolean");
-        profile.put("readOnly", input.path("readOnly").asBoolean(true));
+        profile.put("readOnly", input.path("readOnly").asBoolean(false));
+        ConnectionDraft.assignment(input, profile);
         if (input.has("username")) {
             if (!input.path("username").isTextual() || input.path("username").asText().length() > 256) throw new IllegalArgumentException("Invalid native username");
             profile.put("username", input.path("username").asText());

@@ -70,6 +70,7 @@ function connectionUrlProperties(url){
 }
 // Drafts and secrets live only in this dialog's memory; never local/session storage.
 export function connectionEditor({api,toast,saved,csrf}) {
+  let repositories=[],preset={},assignment={};
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;};
   const dialog=el('dialog',null,'connection-editor');dialog.id='connection-editor';
   dialog.innerHTML=`<div class="editor-heading"><div><div class="eyebrow">CONNECTION SETUP</div><h2 id="ce-title">Choose your database</h2></div><button id="ce-close" aria-label="Close connection setup">×</button></div>
@@ -83,7 +84,21 @@ export function connectionEditor({api,toast,saved,csrf}) {
   const retryCheck=el('button','Retry version check');retryCheck.id='driver-retry';driverDialog.querySelector('.actions').prepend(retryCheck);
   const driverFailure=el('dialog',null,'driver-failure');driverFailure.id='driver-failure';driverFailure.setAttribute('aria-labelledby','driver-failure-title');driverFailure.innerHTML='<h2 id="driver-failure-title">Driver download failed</h2><section class="driver-diagnostic"></section><div class="actions"><button id="driver-retry-install">Retry download</button><button id="driver-failure-close">Close</button></div>';document.body.append(driverFailure);
   driverFailure.querySelector('#driver-failure-close').onclick=()=>driverFailure.close();
-  function diagnostic(container,value){container.replaceChildren();container.hidden=!value;if(!value)return;container.append(el('p',value.summary),el('p',value.guidance));if(value.exitCode!=null)container.append(el('p','Maven exit code: '+value.exitCode));container.append(el('pre',value.details||'No additional details available.'));container.append(el('p','Details are sanitized. Settings → Driver downloads configures Maven, mirrors and certificate trust.','muted'));}
+  function diagnostic(container,value){
+    container.replaceChildren();container.hidden=!value;if(!value)return;
+    container.append(el('p',value.summary||'Operation failed'));if(value.guidance)container.append(el('p',value.guidance));
+    const facts=[['Maven command',value.command],['settings.xml',value.settingsXml],['Java used by Maven',value.javaHome],['Maven exit code',value.exitCode],['SQLSTATE',value.sqlState],['Vendor code',value.vendorCode]];
+    for(const [label,text] of facts)if(text!=null&&text!=='')container.append(el('p',label+': '+text,'muted'));
+    const details=[value.details,value.directLookup].filter(Boolean).join('\n\n')||'No additional details available.';
+    container.append(el('pre',details));
+    const actions=document.createElement('div');actions.className='diagnostic-actions';
+    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy details';
+    copy.addEventListener('click',()=>navigator.clipboard?.writeText([value.summary,value.guidance,value.command&&('Command: '+value.command),value.settingsXml&&('settings.xml: '+value.settingsXml),details].filter(Boolean).join('\n')));
+    actions.append(copy);
+    if(typeof value.centralUrl==='string'&&value.centralUrl.startsWith('https://central.sonatype.com/')){const link=document.createElement('a');link.href=value.centralUrl;link.target='_blank';link.rel='noopener noreferrer';link.className='button';link.textContent='Open on Maven Central';actions.append(link);}
+    container.append(actions);
+    container.append(el('p','Credentials are redacted. Fix proxies, mirrors or certificates in the settings.xml shown above (or Settings → Driver downloads), then retry — or download the JAR from Maven Central and use Browse.','muted'));
+  }
   let templates=[],template=null,profile=null,proposal=null,revision=0,receipt='',busy=null,fields={},props={},secretEdits={},descriptors=[],bundle=null,tab='General',dirty=false,driverStatus=null,shade='transparent',settingsChanged=false,urlFields=null;
   const categories=['General','Driver','Authentication & TLS','Network','Driver properties','Pool & lifecycle'];
   const action=fn=>(...args)=>Promise.resolve().then(()=>fn(...args)).catch(e=>{$('ce-status').textContent=e.message;toast(e.message);});
@@ -99,6 +114,34 @@ export function connectionEditor({api,toast,saved,csrf}) {
     n.addEventListener('input',()=>{changed();options.oninput?.(n.value);});wrapper.append(n);if(options.help)wrapper.append(el('small',options.help,'muted'));parent.append(wrapper);fields[key]=n;return n;}
   function btn(parent,label,fn,title=label){const b=el('button',label);b.type='button';b.title=title;b.onclick=action(fn);parent.append(b);return b;}
   function get(key){return fields[key]?.value??'';}
+  // Repository/environment assignment, write blocking and agent-visible notes (shared by JDBC and native profiles).
+  function renderAssignment(general){
+    assignment={};const row=el('div',null,'field-columns');general.append(row);
+    const repoLabel=el('label','Repository');const repo=el('select');repo.id='ce-repositoryId';repo.required=true;
+    const none=el('option','Choose a repository…');none.value='';repo.append(none);
+    for(const r of repositories){const o=el('option',r.name);o.value=r.id;o.title=r.path||'';repo.append(o);}
+    repo.value=profile?.repositoryId??preset.repositoryId??(repositories.length===1?repositories[0].id:'');
+    repo.addEventListener('change',()=>changed());repoLabel.append(repo);row.append(repoLabel);assignment.repositoryId=repo;
+    const envLabel=el('label','Environment');const env=el('select');env.id='ce-environment';env.required=true;
+    const pick=el('option','Choose…');pick.value='';env.append(pick);
+    for(const e of ['DEV','TEST','STAGE','PROD']){const o=el('option',e);o.value=e;env.append(o);}
+    env.value=profile?.environment??preset.environment??'';env.addEventListener('change',()=>changed());envLabel.append(env);row.append(envLabel);assignment.environment=env;
+    const schemaLabel=el('label','Default schema (optional)');const schema=el('input');schema.id='ce-defaultSchema';schema.value=profile?.defaultSchema??'';schema.placeholder='Used when an agent does not name a schema';
+    schema.addEventListener('input',()=>changed());schemaLabel.append(schema);general.append(schemaLabel);assignment.defaultSchema=schema;
+    const notesLabel=el('label','Notes for agents (optional)');const notes=el('textarea');notes.id='ce-notes';notes.rows=2;notes.maxLength=500;notes.value=profile?.notes??'';notes.placeholder='e.g. read replica of orders; reports run here';
+    notes.addEventListener('input',()=>changed());notesLabel.append(notes);general.append(notesLabel);assignment.notes=notes;
+    const blockLabel=el('label',null,'checkbox-row');const block=el('input');block.type='checkbox';block.id='ce-readOnly';block.checked=!!profile?.readOnly;
+    block.addEventListener('change',()=>changed());blockLabel.append(block,document.createTextNode(' Block all writes (agents can only read; nothing else is prompted)'));general.append(blockLabel);assignment.readOnly=block;
+    general.append(el('small','Agents see the connection name, environment, engine and notes — never the URL, host, username or credentials. Writes are reviewed in an approval prompt unless blocked here.','muted'));
+  }
+  function withAssignment(result){
+    if(!assignment.repositoryId)return result;
+    result.repositoryId=assignment.repositoryId.value;result.environment=assignment.environment.value;
+    result.defaultSchema=assignment.defaultSchema.value.trim();result.notes=assignment.notes.value.trim();result.readOnly=assignment.readOnly.checked;
+    if(!result.repositoryId)throw new Error('Choose the repository this connection belongs to.');
+    if(!result.environment)throw new Error('Choose the environment (DEV, TEST, STAGE or PROD).');
+    return result;
+  }
   function renderPicker(){const q=$('ce-search').value.toLowerCase(),grid=$('ce-databases');grid.replaceChildren();for(const t of templates.filter(t=>(t.name+' '+(t.aliases??'')).toLowerCase().includes(q))){const b=el('button',null,'database-tile');b.dataset.database=t.id;b.setAttribute('aria-label',t.name);const icon=el('img');icon.src=t.icon;icon.alt='';b.append(icon,el('strong',t.name));b.onclick=action(()=>choose(t));grid.append(b);}const buttons=[...grid.children];buttons.forEach((b,i)=>b.onkeydown=e=>{let to=i;const columns=Math.max(1,Math.round(grid.clientWidth/(b.getBoundingClientRect().width+12)));if(e.key==='ArrowRight')to++;else if(e.key==='ArrowLeft')to--;else if(e.key==='ArrowDown')to+=columns;else if(e.key==='ArrowUp')to-=columns;else if(e.key==='Home')to=0;else if(e.key==='End')to=buttons.length-1;else return;e.preventDefault();buttons[Math.max(0,Math.min(buttons.length-1,to))]?.focus();});}
   $('ce-search').oninput=renderPicker;
   $('ce-change').onclick=()=>{if(busy){toast('Cancel the current operation first.');return;}if(dirty&&!confirm('Changing database type discards this draft’s incompatible settings. Continue?'))return;$('ce-picker').hidden=false;$('ce-editor').hidden=true;$('ce-title').textContent='Choose your database';$('ce-search').focus();};
@@ -108,7 +151,7 @@ export function connectionEditor({api,toast,saved,csrf}) {
     const panels=$('ce-panels'),nav=$('ce-tabs');panels.replaceChildren();nav.replaceChildren();for(const category of categories){const b=el('button',category);b.setAttribute('role','tab');b.id='ce-tab-'+categories.indexOf(category);b.onclick=()=>selectTab(category);nav.append(b);const panel=el('section',null,'settings-panel');panel.dataset.category=category;panel.id='ce-panel-'+categories.indexOf(category);panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',b.id);b.setAttribute('aria-controls',panel.id);panels.append(panel);}
     const panel=name=>panels.querySelector(`[data-category="${name}"]`),general=panel('General');
     general.append(el('p',template.notes??'','muted'));field(general,'name','Connection name',profile?.name??'',{required:true,placeholder:template.name+' connection'});
-    shade=profile?.color??'transparent';renderAppearance(general);
+    shade=profile?.color??'transparent';renderAppearance(general);renderAssignment(general);
     if(template.transport&&template.transport!=='jdbc'){
       $('ce-capability').textContent='Native '+template.name+' · bounded reads · advanced workflows in development';
       renderNativeConnection({template,profile,panel,field,el});
@@ -186,7 +229,8 @@ export function connectionEditor({api,toast,saved,csrf}) {
     const custom=el('label','Custom shade');custom.append(picker);picker.oninput=()=>apply(picker.value);choices.append(custom);
     function render(){for(const b of controls)b.setAttribute('aria-pressed',String(b.dataset.color===shade));preview.dataset.color=shade;preview.style.backgroundColor=shade==='transparent'?'transparent':`color-mix(in srgb, ${shade} 24%, transparent)`;preview.textContent=shade==='transparent'?'Transparent · no color shade':shade.toUpperCase()+' · connection row preview';if(shade!=='transparent')picker.value=shade;}
     box.append(choices,preview,el('small','An identification aid, not an execution safeguard. Always verify the Script connection before running SQL.','muted'));parent.append(box);render();}
-  function draft(){if(template.transport&&template.transport!=='jdbc')return nativeConnectionDraft({template,profile,get,shade});const result={templateId:template.id,name:get('name'),color:shade,url:get('url'),driverClass:get('driverClass'),jars:get('jars').split('\n').map(s=>s.trim()).filter(Boolean),username:get('username'),readOnly:profile?.readOnly??true,properties:{...props},secretProperties:{...secretEdits},pool:{}};if(profile)result.connectionId=profile.id;if(bundle)result.driverBundle=bundle;
+  function draft(){return withAssignment(baseDraft());}
+  function baseDraft(){if(template.transport&&template.transport!=='jdbc')return nativeConnectionDraft({template,profile,get,shade});const result={templateId:template.id,name:get('name'),color:shade,url:get('url'),driverClass:get('driverClass'),jars:get('jars').split('\n').map(s=>s.trim()).filter(Boolean),username:get('username'),readOnly:profile?.readOnly??false,properties:{...props},secretProperties:{...secretEdits},pool:{}};if(profile)result.connectionId=profile.id;if(bundle)result.driverBundle=bundle;
     if(get('password-action')==='Remove')result.removePassword=true;else if(get('password')||get('password-action')==='Replace'&&profile)result.password=get('password');
     for(const key of ['maximumPoolSize','minimumIdle','connectionTimeout','validationTimeout','idleTimeout','maxLifetime'])if(get('pool-'+key)!=='')result.pool[key]=Number(get('pool-'+key));return result;}
   async function browse(kind){const r=await job('file-select',{kind});if(!r.available){toast(r.message);return;}if(!r.paths.length)return;if(kind==='key'){fields['key-file'].value=r.paths[0];props.private_key_file=r.paths[0];$('ce-key-status').textContent='Not validated';changed();}else{fields.jars.value=r.paths.join('\n');changed();await inspectDriver();}}
@@ -204,5 +248,5 @@ export function connectionEditor({api,toast,saved,csrf}) {
     try{const r=await job('draft-test',input);if(before!==revision||!dialog.open){$('ce-status').textContent='Settings changed during the test. Test the new draft again.';return;}receipt=r.receipt;updateButtons();if(andSave){await save(false);showTest(r);}else showTest(r);}catch(e){receipt='';updateButtons();showTest(null,e);}}
   async function save(untested){if(appearanceOnly()){await api('/connections/'+profile.id+'/appearance','PUT',{color:shade});dirty=false;close('saved');await saved();toast('Connection color saved.');return;}if(untested&&!confirm('Save without a successful connectivity test? Required fields, driver and vault checks still apply.'))return;if(profile&&profile.name!==get('name')&&!confirm('Renaming this connection invalidates its name-bound MCP grants. Review and reissue those grants afterward. Continue?'))return;const input=draft();input.receipt=receipt;input.saveUntested=untested;if(proposal){await api('/approvals/'+proposal.id+'/draft','PUT',input);dirty=false;close('revised');toast('Proposal revised. Review the updated diff before approval.');return;}const result=await api('/connections'+(profile?'/'+profile.id:''),profile?'PUT':'POST',input);dirty=false;close('saved');await saved();document.dispatchEvent(new CustomEvent('dba-connection-saved',{detail:{id:result.id}}));toast('Connection saved.');}
   $('ce-test').onclick=action(()=>test());$('ce-test-save').onclick=action(()=>test(true));$('ce-save').onclick=action(()=>save(false));$('ce-save-untested').onclick=action(()=>save(true));
-  const controller={close,async testSaved(p){await controller.open(p);await test();},async open(p=null){if(busy)throw new Error('A connection operation is still stopping.');proposal=null;templates=templates.length?templates:await api('/templates');profile=p;receipt='';revision++;dirty=false;settingsChanged=false;props={...(p?.properties??{})};secretEdits={};bundle=p?.driverBundle??null;template=p?templates.find(t=>t.id===(p.templateId||'custom')):null;if(p){descriptors=savedDescriptors(template.properties);renderEditor();}else{$('ce-picker').hidden=false;$('ce-editor').hidden=true;$('ce-search').value='';$('ce-title').textContent='Choose your database';renderPicker();updateButtons();}dialog.showModal();if(!p)$('ce-search').focus();},async openProposal(request,done){if(busy)throw new Error('A connection operation is still stopping.');templates=templates.length?templates:await api('/templates');const p=await api('/approvals/'+request.id+'/draft');proposal={id:request.id,done};profile=p;receipt='';revision++;dirty=false;settingsChanged=false;props={...(p.properties??{})};secretEdits={};bundle=p.driverBundle??null;template=templates.find(t=>t.id===(p.templateId||'custom'));descriptors=savedDescriptors(template.properties);renderEditor();dialog.showModal();$('ce-status').textContent='Agent-supplied secrets remain write-only. Test this exact draft or explicitly retain it as untested, then review the updated diff before approval.';}};return controller;
+  const controller={close,async testSaved(p){await controller.open(p);await test();},async open(p=null,initial={}){if(busy)throw new Error('A connection operation is still stopping.');proposal=null;preset=initial||{};templates=templates.length?templates:await api('/templates');try{repositories=(await api('/repositories')).repositories??[];}catch{repositories=[];}profile=p;receipt='';revision++;dirty=false;settingsChanged=false;props={...(p?.properties??{})};secretEdits={};bundle=p?.driverBundle??null;template=p?templates.find(t=>t.id===(p.templateId||'custom')):null;if(p){descriptors=savedDescriptors(template.properties);renderEditor();}else{$('ce-picker').hidden=false;$('ce-editor').hidden=true;$('ce-search').value='';$('ce-title').textContent='Choose your database';renderPicker();updateButtons();}dialog.showModal();if(!p)$('ce-search').focus();},async openProposal(request,done){if(busy)throw new Error('A connection operation is still stopping.');templates=templates.length?templates:await api('/templates');const p=await api('/approvals/'+request.id+'/draft');proposal={id:request.id,done};profile=p;receipt='';revision++;dirty=false;settingsChanged=false;props={...(p.properties??{})};secretEdits={};bundle=p.driverBundle??null;template=templates.find(t=>t.id===(p.templateId||'custom'));descriptors=savedDescriptors(template.properties);renderEditor();dialog.showModal();$('ce-status').textContent='Agent-supplied secrets remain write-only. Test this exact draft or explicitly retain it as untested, then review the updated diff before approval.';}};return controller;
 }

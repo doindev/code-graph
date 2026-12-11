@@ -17,11 +17,16 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
     list.replaceChildren();list.dataset.job=JSON.stringify(request?.job??null);if(!request){list.append(el('p','No pending agent database requests.'));return;}
     const row=el('article',undefined,'approval-request');row.dataset.approval=request.id;
     const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':request.type?.startsWith('binding_')?'link':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));row.append(h);
-    row.append(el('p','Agent: '+(request.agentName||request.agentId)+' · '+request.state),el('p',request.purpose||''),el('p',[request.project,request.environment,request.role,request.connectionName,request.database,request.schema].filter(Boolean).join(' · ')));
+    row.append(el('p','Agent: '+(request.agentName||request.agentId)+' · '+request.state),el('p',request.purpose||''),el('p',[request.repositoryName,request.project,request.environment,request.role,request.connectionName,request.database,request.schema].filter(Boolean).join(' · ')));
     if(request.environment){const environment=el('p','Environment: '+request.environment.toUpperCase(),'approval-environment');environment.dataset.environment=request.environment;row.append(environment);}
     if(request.operation)row.append(el('p','Category: '+request.operation.category+' · '+request.operation.reason),el('p',request.operation.limitations||''));
     if(request.permissionScope)row.append(json('Exact reusable scope',request.permissionScope),el('p',request.identityNotice||''),el('p','Always allow matches exact SQL, typed parameters and execution options until revoked. Similar grants only this category and exact scope, either until this MCP session ends or until revoked.'));
     for(const key of ['target','before','after'])if(request[key])row.append(json(key==='target'?'Exact target':key==='before'?'Current configuration':'Proposed configuration',request[key]));
+    if(Array.isArray(request.statementCoverage)&&request.statementCoverage.length>1){
+      const coverage=el('ol',undefined,'statement-coverage');coverage.setAttribute('aria-label','Statements in this script');
+      for(const unit of request.statementCoverage){const li=el('li');const badge=el('span',unit.allowed?'Already allowed':'Needs approval','coverage-badge '+(unit.allowed?'allowed':'pending'));if(unit.rule)badge.title=unit.rule;li.append(badge,document.createTextNode(' '+unit.sql));coverage.append(li);}
+      row.append(el('p','Statements in this script:'),coverage);
+    }
     if(request.sql){const sql=el('textarea');sql.readOnly=true;sql.spellcheck=false;sql.value=request.sql;sql.setAttribute('aria-label','SQL awaiting approval');row.append(sql,json('Parameters',request.parameters),el('p',request.scopeNotice||''),el('p',request.transactionNotice||''));}
     if(request.job)row.append(json('Ephemeral test / execution status',request.job));
     if(request.state!=='awaiting_approval'){list.append(row);return;}
@@ -46,7 +51,12 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
         selectRead.onclick=safely(async()=>{editing=true;try{await editReadGrant({api,identity:request.agentName||request.agentId,initial:{selectors:request.selectPermission.selectors||[],lifetime:'mcp_session'},request,onSave:readGrant=>decide('allow_selects',{readGrant})});}finally{editing=false;}});
         actions.append(selectRead);if(!request.selectPermission.eligible)row.append(el('small',request.selectPermission.reason));
       }
-      if(request.approvalChoices){
+      // The common choices are buttons; similar-statement rules stay in the menu.
+      const primary=['session_exact','always_exact'];
+      for(const choice of (request.approvalChoices||[]).filter(c=>primary.includes(c.action))){const b=el('button',choice.label);b.title=choice.reason;b.disabled=!choice.enabled;b.onclick=safely(()=>decide(choice.action));actions.append(b);}
+      const secondary=(request.approvalChoices||[]).filter(c=>c.action!=='approve_once'&&!primary.includes(c.action));
+      if(secondary.length){
+        request={...request,approvalChoices:secondary};
         const split=el('span',undefined,'approval-split'),arrow=el('button','▾'),menu=el('div',undefined,'approval-choice-menu');
         arrow.title='Reusable approval choices';arrow.setAttribute('aria-label',arrow.title);arrow.setAttribute('aria-haspopup','menu');arrow.setAttribute('aria-expanded','false');menu.setAttribute('role','menu');menu.hidden=true;
         const dismiss=()=>{menu.hidden=true;arrow.setAttribute('aria-expanded','false');};
@@ -54,7 +64,7 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
         arrow.onclick=()=>{menu.hidden=!menu.hidden;arrow.setAttribute('aria-expanded',String(!menu.hidden));if(!menu.hidden)menu.querySelector('button')?.focus();};
         split.addEventListener('keydown',event=>{const items=[...menu.querySelectorAll('button')];if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();dismiss();arrow.focus();}else if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)&&!menu.hidden){event.preventDefault();let i=items.indexOf(document.activeElement);i=event.key==='Home'?0:event.key==='End'?items.length-1:(i+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;items[i]?.focus();}});
         split.addEventListener('focusout',event=>{if(!split.contains(event.relatedTarget))dismiss();});
-        split.append([...actions.children].find(b=>b.textContent==="Allow once"),arrow,menu);actions.append(split);
+        split.append([...actions.children].find(b=>b.textContent==="Allow once"),arrow,menu);reject.after(split);
       }else if(request.eligiblePersistentRead){add('Always allow this read',request.projectId?'always_binding_read':'always_connection_read');}
     }
     row.append(actions);list.append(row);countdown();

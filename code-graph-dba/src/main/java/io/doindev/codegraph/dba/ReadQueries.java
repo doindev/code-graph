@@ -30,7 +30,7 @@ final class ReadQueries {
         String vendor=scope.path("vendor").asText();
         if(!VENDORS.contains(vendor))throw new IllegalArgumentException("SELECT permissions require a verified PostgreSQL, MySQL, MariaDB or Oracle read-only transaction adapter");
         if(scope.path("database").asText().isBlank()||scope.path("schema").asText().isBlank())throw new IllegalArgumentException("Select an explicit database and schema");
-        if(sql==null||sql.isBlank()||sql.length()>16384)throw new IllegalArgumentException("SQL must contain 1..16384 characters");
+        DbaLimits.sql(sql);
         // Dialect escapes and executable comments must never bypass the positive AST grammar.
         if(sql.contains("\\")||sql.contains("@")||sql.contains("/*!" )||sql.toUpperCase(Locale.ROOT).contains("/*M!"))throw new IllegalArgumentException("Dialect escapes, variables and executable comments require one-time review");
         try{

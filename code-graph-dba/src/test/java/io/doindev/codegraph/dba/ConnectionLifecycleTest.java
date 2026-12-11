@@ -26,7 +26,7 @@ class ConnectionLifecycleTest {
             assertEquals(403,DbaTest.request(client,base,"/api/dba/metadata/tree","POST",tree,null,null).statusCode());
             assertEquals(403,DbaTest.request(client,base,"/api/dba/metadata/tree","POST",tree,cookie,null).statusCode());
             assertEquals(202,DbaTest.request(client,base,"/api/dba/metadata/tree","POST",tree,cookie,csrf).statusCode());
-            assertEquals(200,DbaTest.request(client,base,"/dba/metadata-tree.js","GET",null,cookie,null).statusCode());
+            assertEquals(404,DbaTest.request(client,base,"/dba/metadata-tree.js","GET",null,cookie,null).statusCode(),"Removed UI modules are no longer served");
             var color=Profiles.JSON.createObjectNode().put("color","#ed6363");
             assertEquals(403,DbaTest.request(client,base,path+"/appearance","PUT",color,cookie,null).statusCode());
             assertEquals(200,DbaTest.request(client,base,path+"/appearance","PUT",color,cookie,csrf).statusCode());

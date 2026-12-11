@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 /** One server's idle policy. Registration, activity and retirement share a single lock. */
 public final class ProjectLifecycle implements AutoCloseable {
-    public static final Duration DEFAULT_TTL = Duration.ofHours(1);
+    public static final Duration DEFAULT_TTL = Duration.ofHours(4);
     private static final Pattern DURATION = Pattern.compile("([1-9][0-9]*)([smhd])");
 
     public record Status(long instanceId, Instant lastActivityAt, Instant expiresAt,

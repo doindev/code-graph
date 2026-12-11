@@ -59,7 +59,7 @@ final class NativeOperations implements AutoCloseable {
         NativeCommand.Classification classification=NativeCommand.classify(target,command);
         boolean mutation=classification.effect()!=NativeCommand.Effect.READ;
         if(mutation){
-            if(profile.path("readOnly").asBoolean(true))throw new IllegalArgumentException("This native profile is read-only; a user must enable reviewed writes in its connection settings");
+            if(profile.path("readOnly").asBoolean(false))throw new IllegalArgumentException("Writes are blocked by the user's setting for this connection (Block all writes)");
             NativeMutations.validate(target,command);
         }else if(!classification.reusableRead())throw new IllegalArgumentException("No verified native read adapter");
         NativeConnections.validateSupported(profile);

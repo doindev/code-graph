@@ -6,106 +6,14 @@ large text codebases into a queryable **code property graph** so AI agents can a
 
 ## What it does
 
-- **DBA preview**: opt-in `/dba` connection management, capped SELECTs, PostgreSQL estimated
-  plans/definition inspection, and authenticated read-only MCP access with or without the UI.
-  Direct local browser access, an alphabetical database picker, embedded or installed Maven driver bundles,
-  advanced JDBC settings, statement-aware human scripts, reusable/reorderable result grids,
-  savepoint-backed browser error decisions, unsaved connection tests with version-query results, and Snowflake
-  existing-file RSA key-pair authentication are described in [Connection setup](docs/dba-connections.md).
-  [Grid query editing and the expanded JDBC catalog](docs/dba-grid-and-drivers.md) covers
-  alias-aware sorting/filtering, editable Boolean filters, driver recipes and validation limits.
-  [Editable, pageable grids and exports](docs/dba-editable-grids.md) add staged
-  transactional row changes, 200-row server windows with bidirectional near-edge
-  loading, virtualized rows and bounded backend caching, selection/navigation, grid
-  settings, resizable row numbers, full-width cell editors with floating value modes,
-  Enter-applied loaded-page Find/Replace with staged edits and ten-entry histories,
-  and bounded CSV/XLSX/TXT/SQL downloads with explicit capability gates.
-  Double-click a table in the database tree to open a fixed-connection **Table** tab with a reusable
-  Data grid and session recovery. Tables expand into lazy, vendor-aware categories such as
-  Columns, Constraints and Foreign Keys; see [catalog navigation](docs/dba-catalog-tree.md#table-children).
-  A staged [Table Properties designer](docs/dba-table-designer.md) supports reviewed PostgreSQL/H2
-  and verified SQL Server 2022 ordinary-table schema edits; the capability matrix documents remaining vendor and advanced-editor gaps.
-  Supported PostgreSQL/H2 category menus offer [New with SQL review](docs/dba-catalog-tree.md#creating-objects-from-category-menus)
-  and explicit Apply; Tables → New reuses the Properties tab, with Data/Diagram disabled until creation succeeds.
-  The reusable [Visual Query Builder](docs/dba-query-builder.md) opens standalone, from selected
-  Script SQL, or in the Diagram view of tables/views/materialized views. It supports source and
-  column drag/drop, joins, query expressions, SQL files, undo/redo and bounded result grids.
-  Unsupported SQL is preserved in SQL mode; saving a query never changes a database view.
-  Database relationships use canonical local/dev/test/stage/prod environments, unique logical roles,
-  human-readable purposes, direct UI management, and exact human-reviewed MCP connection/binding proposals.
-  [Scoped reusable approvals](docs/reusable-approvals.md) cover verified reads and narrowly validated
-  new-object creation, either exactly or by category and MCP-session/persistent lifetime. Destructive
-  operations remain one-time; legacy read grants retain their existing scope. See [DBA status and remaining gates](docs/dba.md).
-  [Project database context](docs/project-database-context.md) links applications to environment-aware database/schema snapshots,
-  pauses catalog scans when MCP activity stops, and provides human approval for live agent SQL across all connection templates.
-  The [approval broker](docs/approval-broker.md) routes requests to an active DBA browser or a
-  JDK-only desktop consent prompt, with a restricted temporary browser editor for complex reviews.
-  Agents can [request a DBA browser workspace](docs/editor-collaboration.md) directly:
-  choose an existing tab or open a new one in the Java prompt, without copying a pairing code.
-  Each browser tab has its own Script workspace; editor consent never grants SQL permissions.
-  [Native MongoDB and Redis](docs/native-databases.md) add separate non-JDBC profiles,
-  typed command workspaces, bounded reads, reviewed CRUD and native catalog observations/contracts.
-  Mongo replica/sharded and Redis Sentinel/Cluster connections have disposable topology tests.
-  Redis Sentinel supports separate password-only or ACL discovery credentials,
-  stored write-only in the OS vault; data-node credentials remain independent.
-  See [Sentinel authentication and validation](docs/redis-sentinel-auth.md).
-  The [incremental Redis key browser](docs/redis-key-browser.md) provides MATCH
-  filtering, bounded binary-key deduplication, explicit empty-page continuation,
-  Cluster-wide cursors and live non-snapshot coverage.
-  [Bounded Redis transactions](docs/redis-transactions.md) add reviewed batches and
-  optimistic WATCH expectations, including single-slot Cluster execution; Redis
-  execution errors do not roll back successful commands.
-  A [bounded Redis string editor](docs/redis-string-editor.md) adds binary-safe
-  drafts, conflict checks and reviewed TTL-preserving saves for existing small values,
-  plus explicit absent-key creation, staged whole-string deletion, and reviewed
-  expiry choices (preserve, no expiry, or 1–2147483647 seconds), and staged
-  non-overwriting string-key rename with source/destination guards.
-  The [hash-field editor](docs/redis-hash-editor.md) adds the same bounded workflow
-  for existing fields, plus explicit new-field drafts and staged deletion. Every
-  Save is reviewed; absent/original-value checks reject concurrent changes.
-  Expiring fields remain unsupported and last-field deletion removes its hash key.
-  The [list-item editor](docs/redis-list-editor.md) adds bounded text/base64 editing
-  at an existing zero-based position, with reviewed exact length/value checks
-  and TTL preservation. It also stages prepend/append and guarded first/last-item
-  deletion without loading the list. A position is not a stable record identity;
-  deleting the last item removes its key and TTL.
-  The [stream-entry composer](docs/redis-stream-editor.md) stages bounded ordered
-  text/base64 field pairs and appends only to an existing stream after review;
-  explicit receipts distinguish a new entry from a missing-key no-op.
-  A [set-member editor](docs/redis-set-editor.md) checks one exact member and
-  stages reviewed insertion/deletion with membership conflict checks.
-  The [sorted-set member editor](docs/redis-sorted-set-editor.md) stages finite
-  score updates, member insertion or deletion within an existing sorted set.
-  Current-score/absence guards reject concurrent changes; deleting the last
-  member removes its key and TTL. No whole-set loading or implicit key creation.
-  [Bounded Redis pipelines](docs/redis-pipelines.md) combine up to 32 supported
-  scalar/range commands into one dispatch with per-command receipts. Pipelines
-  are not atomic; partial failures and cancellation never imply rollback.
-  [Bounded bitmap, HyperLogLog and geo operations](docs/redis-values.md) add
-  typed bitfield results, cardinality workflows and limited geo searches.
-  PFCOUNT requires write review because Redis can update its cached count.
-  [Bounded Redis streams](docs/redis-streams.md) provide finite consumer-group
-  reads, pending inspection, reviewed claims/ACKs and group lifecycle commands.
-  Message delivery is a write; no automatic acknowledgement or subscription.
-  [Bounded MongoDB transactions](docs/mongodb-transactions.md) provide reviewed
-  atomic CRUD on one existing ordinary collection in replica-set/sharded mode,
-  with exact match checks, cancellation and explicit uncertain-commit outcomes.
-  The [MongoDB document editor](docs/mongodb-document-editor.md) adds staged,
-  canonical Extended JSON creation, replacement and staged deletion with replica-set-only
-  absence/original-BSON and collection UUID guards; standalone/sharded editing remains unavailable.
-  The [MongoDB pipeline builder](docs/mongodb-pipeline-builder.md) adds bounded
-  stage editing, disabling and reordering with a typed command preview. Use pipeline
-  hands the draft to the native editor; execution remains a separate action.
-  [MongoDB change-stream batches](docs/mongodb-change-streams.md) add finite,
-  resumable exact-collection reads with explicit history gaps and a next-batch UI.
-  MongoDB supports [reviewed same-database collection renames](docs/mongodb-collection-rename.md)
-  without replacing destinations or silently retargeting open workspaces.
-  [Reviewed collection settings](docs/mongodb-collection-settings.md) support existing TTL
-  indexes, time-series retention/granularity and capped limits. Retention or size
-  reductions can delete data and always carry a destructive-operation warning.
-  SQL Server gains native definitions, reviewed ordinary-table design and migration checks.
-  Infrastructure administration and other advanced workflows remain explicitly unsupported;
-  see the [current acceptance report](docs/mcp-efficiency-coverage-delivery.md).
+- **Repository databases for agents**: the `/dba` page registers repositories or directories and
+  their database connections, each tagged DEV, TEST, STAGE or PROD. Agents list connections by name
+  (never credentials or URLs) and run any SQL through blocking `dba_*` MCP tools. Statements you have
+  not already allowed open an approval prompt that leads with the connection, database, schema
+  and SQL; choose Allow once, Always allow this session or Always allow. Every MCP request is kept
+  in a size-bounded SQLite activity log with a 30-day failure history, reviewable in `/dba`.
+  See [DBA](docs/dba.md), [connection setup](docs/dba-connections.md) and
+  [driver downloads](docs/dba-driver-downloads.md).
 - **Tree-sitter AST parsing** for the top-10 languages: Java, JavaScript, TypeScript (+TSX),
   Python, C#, Go, Rust, C, C++, PHP — plus Ruby and Kotlin. New languages plug in behind a
   `LanguageAnalyzer` SPI.
@@ -189,7 +97,6 @@ offering skills for detected connections; neither step grants tool permissions.
 |---|---|
 | [docs/installation.md](docs/installation.md) | Windows/macOS/Linux installation, prerequisites/proxies, optional MCP and skills, launcher defaults, updates and safe uninstall |
 | [docs/dba.md](docs/dba.md) | DBA preview startup/configuration, credential handling, limits, APIs and remaining implementation gates |
-| [docs/dba-catalog-tree.md](docs/dba-catalog-tree.md) | Vendor-specific database/schema object trees, refresh behavior, metadata bounds and validation commands |
 | [docs/hybrid-graph-storage.md](docs/hybrid-graph-storage.md) | Disk paging, shared cache budget, admin settings and memory limits |
 | [docs/guides/mcp-server.md](docs/guides/mcp-server.md) | Registering with Claude Code, tool reference, worked session |
 | [docs/guides/configuration.md](docs/guides/configuration.md) | Full `code-graph.json` / `.yaml` reference |

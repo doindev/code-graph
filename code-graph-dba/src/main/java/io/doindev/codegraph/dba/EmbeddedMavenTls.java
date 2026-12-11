@@ -23,7 +23,7 @@ final class EmbeddedMavenTls {
         return repositories.stream().map(repository->new RemoteRepository.Builder(repository)
             .setAuthentication(new AuthenticationBuilder().addCustom(repository.getAuthentication()).addCustom(tls).build()).build()).toList();
     }
-    private static SSLContext context(Path pem)throws Exception {
+    static SSLContext context(Path pem)throws Exception {
         var added=ExternalMaven.certificates(pem);
         // Honor configured JVM trust roots and add the supplied certificates in memory.
         var defaults=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());

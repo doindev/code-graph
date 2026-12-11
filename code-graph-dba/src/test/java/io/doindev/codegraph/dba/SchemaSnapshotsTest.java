@@ -74,13 +74,14 @@ class SchemaSnapshotsTest {
         }
     }
     @Test void admissionFailureReleasesSnapshotLease()throws Exception{
+        // Browser-owned jobs keep the full per-job reservation, so five of them fill this 64 MiB budget.
         var config=new DbaConfig(directory,64L<<20,1,100,100,10);
         try(var profiles=new Profiles(directory,new DbaTest.MemoryVault());var connections=new Connections(profiles);var jobs=new QueryJobs(connections,config,_ ->true)){
-            var first=completed(jobs,"agent:a",jobs.local("agent:a",job->Profiles.JSON.createObjectNode(),()->{}));
-            for(int i=0;i<4;i++)completed(jobs,"agent:a",jobs.local("agent:a",job->Profiles.JSON.createObjectNode(),()->{}));
-            Runnable release=jobs.retainResults("agent:a",List.of(first.id));
-            assertThrows(IllegalArgumentException.class,()->jobs.local("agent:a",job->Profiles.JSON.createObjectNode(),release));
-            assertDoesNotThrow(()->jobs.remove("agent:a",first.id));
+            var first=completed(jobs,"browser:a",jobs.local("browser:a",job->Profiles.JSON.createObjectNode(),()->{}));
+            for(int i=0;i<4;i++)completed(jobs,"browser:a",jobs.local("browser:a",job->Profiles.JSON.createObjectNode(),()->{}));
+            Runnable release=jobs.retainResults("browser:a",List.of(first.id));
+            assertThrows(IllegalArgumentException.class,()->jobs.local("browser:a",job->Profiles.JSON.createObjectNode(),release));
+            assertDoesNotThrow(()->jobs.remove("browser:a",first.id));
         }
     }
 }

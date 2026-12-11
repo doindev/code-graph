@@ -34,29 +34,29 @@ final class NativeCatalog {
         var operations=result.putObject("operations");
         operations.putObject("boundedReads").put("available",true).put("requiresPermission",true);
         if(target.transport()==DatabaseTransport.MONGODB)for(String operation:List.of("guardedDocumentCreation","guardedDocumentReplacement","guardedDocumentDeletion"))operations.putObject(operation)
-                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)&&target.topology().equals("replica_set"))
+                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)&&target.topology().equals("replica_set"))
                 .put("requiresPermission",true).put("maximumDocumentJsonBytes",NativeMongoDocuments.MAX_JSON_BYTES)
                 .put("restriction",NativeMongoDocuments.NOTICE);
-        operations.putObject("reviewedMutations").put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)).put("requiresPermission",true)
+        operations.putObject("reviewedMutations").put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)).put("requiresPermission",true)
                 .put("restriction","Exact one-time approval or startup YOLO; no reusable native write policies; no automatic retry");
         for(String name:List.of("sql","migrationApplication","transactions","changeStreams","pubSub","administration"))
             operations.putObject(name).put("available",false).put("reason","No verified native workflow is enabled for this feature yet");
         if(target.transport()==DatabaseTransport.REDIS)operations.putObject("transactions")
-                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)).put("requiresPermission",true)
+                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)).put("requiresPermission",true)
                 .put("maximumCommands",32).put("maximumWatchedKeys",16).put("maximumKeyReferences",100).put("rollbackSupported",false)
                 .put("guardedListEndDeletion",true).put("maximumListLength",NativeRedisTransactions.MAX_LIST_LENGTH)
                 .put("listEndDeletionRestriction","Exactly one LTRIM key 1 -1 or LTRIM key 0 -2, with one same-key end index/length/complete-value WATCH guard. No raw/pipeline trim, arbitrary range or mixed batch. Last-item deletion removes the key and TTL.")
                 .put("restriction","Reviewed transaction object containing supported scalar-reply mutations and optional string/absent WATCH expectations. Optional watch.field checks a hash field on an existing hash; Redis 7.4+ and HPTTL permission required, expiring fields rejected. Optional watch.index/length checks current position/value in lists of at most 10000 items; positions are not stable identities. Optional watch.member checks boolean membership in an existing set (8 KiB member maximum); false never permits recreating a missing set. Optional watch.scoreMember checks a finite decimal-string score, or explicit null for an absent member, inside an existing sorted set; never creates a missing key. No mixed kinds or nonfinite scores. Removing the last member deletes the key and TTL. GEO indexes also use zset, so TYPE does not prove score semantics. One expectation per key. Cluster requires one hash slot; no scripts, read arrays, cross-slot routing, rollback or retries.");
         if(target.transport()==DatabaseTransport.REDIS)operations.putObject("pipelines")
                 .put("available",true).put("requiresPermission",true).put("maximumCommands",32).put("maximumKeyReferences",100)
-                .put("writesAvailable",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)).put("atomic",false)
+                .put("writesAvailable",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)).put("atomic",false)
                 .put("restriction",NativeRedisPipelines.NOTICE).put("replyPolicy","Scalar key reads, LINDEX 0..9999 (8 KiB preview), GETRANGE <=8192 bytes, and verified scalar-reply mutations only. Complete per-command receipts; values may be omitted under the byte allowance.");
         if(target.transport()==DatabaseTransport.MONGODB)operations.putObject("transactions")
-                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)&&Set.of("replica_set","sharded").contains(target.topology()))
+                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)&&Set.of("replica_set","sharded").contains(target.topology()))
                 .put("requiresPermission",true).put("maximumCommands",32).put("maximumWriteEntries",100).put("atomic",true)
                 .put("restriction",NativeMongoTransactions.NOTICE).put("verification","MongoDB 8.0 topology fixtures; live topology and collection checks precede execution");
         if(target.transport()==DatabaseTransport.REDIS)operations.putObject("streamConsumerGroups")
-                .put("boundedReads",true).put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)).put("requiresPermission",true)
+                .put("boundedReads",true).put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)).put("requiresPermission",true)
                 .put("maximumMessages",100).put("continuousSubscription",false).put("automaticAcknowledgement",false)
                 .put("appendExistingStream",true).put("appendReceipt","XADD returns applied, entryId and existingStreamOnly. NOMKSTREAM requires Redis 6.2+; missing key returns applied false. No snapshot or key-recreation detection.")
                 .put("restriction",NativeRedisStreams.NOTICE).put("verification","Redis 7.4.1 fixture target; server version and ACL remain authoritative");
@@ -67,7 +67,7 @@ final class NativeCatalog {
                 .put("continuousSubscription",false).put("restriction",NativeMongoStreams.NOTICE);
         var commands=result.putArray("readCommands");
         if(target.transport()==DatabaseTransport.REDIS)operations.putObject("bitmapCardinalityGeo")
-                .put("available",true).put("requiresPermission",true).put("writesAvailable",approvalsEnabled&&!profile.path("readOnly").asBoolean(true))
+                .put("available",true).put("requiresPermission",true).put("writesAvailable",approvalsEnabled&&!profile.path("readOnly").asBoolean(false))
                 .put("maximumBitAddressBytes",65536).put("maximumBitfieldOperations",32).put("maximumGeoResults",100).put("maximumKeyReferences",100)
                 .put("restriction",NativeRedisValues.NOTICE).put("verification","Redis 7.4.1 fixture target; version and ACL remain authoritative");
         if(target.transport()==DatabaseTransport.MONGODB)for(String name:List.of("find","aggregate (verified read stages)","explain (queryPlanner)","listCollections","listIndexes"))commands.add(name);
@@ -80,7 +80,7 @@ final class NativeCatalog {
         else for(String name:List.of("SET","DEL","UNLINK","RENAME","RENAMENX","EXPIRE","PEXPIRE","PERSIST","HSET","HDEL","LPUSH","RPUSH","LSET","SADD","SREM","ZADD","ZREM"))writes.add(name);
         if(target.transport()==DatabaseTransport.REDIS)for(String name:List.of("XADD","XDEL","XTRIM (exact MAXLEN/MINID)","XREADGROUP (delivery mutation, no BLOCK/NOACK)","XACK","XCLAIM (explicit IDs)","XAUTOCLAIM (bounded COUNT)","XGROUP CREATE/CREATECONSUMER/SETID/DELCONSUMER/DESTROY"))writes.add(name);
         if(target.transport()==DatabaseTransport.MONGODB)operations.putObject("collectionSettings")
-                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(true)).put("requiresPermission",true)
+                .put("available",approvalsEnabled&&!profile.path("readOnly").asBoolean(false)).put("requiresPermission",true)
                 .put("verification","MongoDB 8.0 disposable fixtures; server privileges/version remain authoritative")
                 .put("restriction","Exact non-system collection; one settings family per command. Existing single-field TTL index only; no conversion. Time-series retention uses integer seconds or off; granularity only increases. Capped resizing requires server 6.0+. Retention/capped changes may permanently delete data; no rollback or automatic retry.");
         result.putArray("restrictions").add("Capabilities describe adapters, not authorization or observed server support")

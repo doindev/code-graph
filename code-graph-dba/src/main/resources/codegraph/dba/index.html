@@ -1,16 +1,103 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DBA · code-graph</title><link rel="stylesheet" href="/dba/style.css"><link rel="stylesheet" href="/dba/query-builder.css"><link rel="stylesheet" href="/dba/workspace-theme.css"><link rel="stylesheet" href="/dba/compare.css"><link rel="stylesheet" href="/dba/oracle-admin.css"><script type="module" src="/dba/app.js"></script></head>
-<body>
-
-<div id="workspace-toolbar" role="toolbar" aria-label="Workspace actions"><div id="toolbar-brand"><a id="appname" href="/" title="Open code graph visualization">◈ code-graph</a><a id="counterpart-new-tab" class="header-new-tab" href="/" target="_blank" rel="noopener" title="Open code graph visualization in a new tab" aria-label="Open code graph visualization in a new tab"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3h7v7m0-7-9 9M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6"/></svg></a></div><div id="workspace-toolbar-actions"><div id="file-tools" class="tool-group" role="group" aria-label="File"><button id="new-tab" title="New SQL script (Ctrl+Alt+N)" aria-label="New SQL script"></button></div><span class="toolbar-grow"></span></div><span id="yolo-warning" role="status" hidden>⚠ YOLO · automatic agent access</span><button id="workspace-settings" class="icon-button" title="Workspace settings" aria-label="Workspace settings" aria-haspopup="menu" aria-expanded="false" aria-controls="workspace-settings-menu"></button></div>
-<div id="workspace-settings-menu" role="menu" aria-label="Workspace settings" hidden><button id="settings" role="menuitem" title="Configure DBA memory and query limits">RAM</button><button id="agents" role="menuitem" title="Manage persistent read-only MCP agent access">Agent access</button><button id="editor-pairing" role="menuitem" title="Pair one MCP session with this Script workspace">Pair editor</button></div>
-<main id="layout"><aside><div class="pane-title"><span>CONNECTIONS</span><button id="add" title="Add a JDBC connection" aria-label="Add connection">+</button><button id="refresh" title="Refresh connections" aria-label="Refresh connections">↻</button></div><p id="empty">Add a connection to explore its database.</p><div id="tree" role="tree" aria-label="Database connections"></div><footer><span id="connection-count">No connections</span></footer></aside>
-<div id="divider" role="separator" aria-label="Resize navigation" aria-orientation="vertical" tabindex="0"></div>
-<section id="workspace"><nav id="tabs" aria-label="Workspace tabs"></nav><section id="welcome" class="workspace-welcome"><div class="eyebrow">JDBC ADMINISTRATION</div><h1>A workspace for your data.</h1><p>Add a connection, explore a schema, or open a SQL draft.<br>Queries and connection tests run only when you request them.</p><button id="welcome-add">Add connection</button></section><section id="document" hidden><div id="script-editor"><div id="execution-rail" role="toolbar" aria-label="SQL execution and script views" aria-orientation="vertical"><div class="rail-top" role="group" aria-label="SQL execution"><button id="run" title="Run SQL (Ctrl+Enter)" aria-label="Run SQL"></button><button id="explain" title="Explain SELECT without executing it" aria-label="Explain"></button><button id="stop" title="Cancel running query" aria-label="Cancel" disabled></button></div><div class="rail-bottom" role="group" aria-label="Script options and views"><button id="script-settings" title="Settings" aria-label="Settings"></button><div class="rail-divider" role="separator" aria-label="Additional script views" aria-orientation="horizontal"><span aria-hidden="true">…</span></div><button id="toggle-server-output" class="rail-toggle" title="Show server output" aria-label="Show server output" aria-pressed="false"></button><button id="toggle-execution-log" class="rail-toggle" title="Show execution log" aria-label="Show execution log" aria-pressed="false"></button><button id="toggle-sql-variables" class="rail-toggle" title="Show SQL variables" aria-label="Show SQL variables" aria-pressed="false"></button></div></div><div id="sql-gutter" aria-hidden="true"><div id="sql-line-numbers">1</div></div><label class="sr-only" for="sql">SQL editor</label><textarea id="sql" wrap="off" spellcheck="false" placeholder="SELECT * FROM public.example"></textarea></div><div id="editor-output-divider" role="separator" aria-label="Resize SQL editor and output" aria-orientation="horizontal" aria-valuemin="10" aria-valuemax="90" aria-valuenow="38" tabindex="0"></div><section id="output"><nav id="result-tabs" aria-label="Script output tabs"></nav><span id="status" class="sr-only" role="status" aria-live="polite">Ready</span><div id="warning" role="status" hidden></div><div id="grid" tabindex="0" aria-label="Query results"></div><pre id="error" role="alert" hidden></pre></section></section></section></main>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DBA · code-graph</title>
+<link rel="stylesheet" href="/dba/style.css"><link rel="stylesheet" href="/dba/workspace-theme.css"><link rel="stylesheet" href="/dba/simple.css"><link rel="icon" href="/dba/database.svg"></head>
+<body class="simple-dba">
+<header id="workspace-toolbar" role="toolbar" aria-label="Database workspace">
+  <div id="toolbar-brand">
+  <a id="appname" href="/" title="Open code graph visualization">◈ code-graph</a>
+  <a id="counterpart-new-tab" class="header-new-tab" href="/" target="_blank" rel="noopener" title="Open code graph visualization in a new tab" aria-label="Open code graph visualization in a new tab"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3h7v7m0-7-9 9M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6"/></svg></a>
+  </div>
+  <div id="workspace-toolbar-actions">
+  <span class="product">Databases</span>
+  <nav id="sections" aria-label="Sections">
+    <button data-section="repositories" aria-current="page">Repositories</button>
+    <button data-section="permissions">Permissions</button>
+    <button data-section="activity">Activity</button>
+    <button data-section="settings">Settings</button>
+  </nav>
+  <span id="yolo-warning" class="yolo" role="status" hidden>YOLO: agent requests run without approval</span>
+  <button id="agent-approvals" title="Pending agent requests">Approvals</button>
+  </div>
+</header>
+<main>
+  <section id="repositories" class="page">
+    <div class="page-head"><h1>Repositories</h1><button id="add-repository" class="primary">Add repository</button></div>
+    <p class="muted">Register application repositories or directories, then add the database connections that belong to them. Agents see each connection's name, environment, engine and notes — never URLs, hosts, usernames or credentials — and every statement the user has not already allowed is reviewed in an approval prompt.</p>
+    <p id="repositories-warning" class="warning" hidden></p>
+    <div id="repository-list"></div>
+    <section id="unassigned" hidden><h2>Connections without a repository</h2><p class="muted">Agents cannot use these until they are assigned to a repository and environment.</p><div id="unassigned-list"></div></section>
+  </section>
+  <section id="permissions" class="page" hidden>
+    <div class="page-head"><h1>Permissions</h1><button id="refresh-permissions">Refresh</button></div>
+    <p class="muted">Rules created with “Always allow” apply to every local agent until revoked. “Always allow this session” rules end when that agent session ends.</p>
+    <div id="permission-list"></div>
+  </section>
+  <section id="activity" class="page" hidden>
+    <div class="page-head"><h1>Activity</h1><div class="tabs" role="tablist"><button id="activity-calls" role="tab" aria-selected="true">All requests</button><button id="activity-failures" role="tab" aria-selected="false">Failures</button></div></div>
+    <form id="activity-filter" class="filters">
+      <label>Repository<select name="repository"><option value="">All</option></select></label>
+      <label>Tool<input name="tool" placeholder="e.g. dba_execute"></label>
+      <label>Status<select name="status"><option value="">Any</option><option>ok</option><option>error</option><option>denied</option><option>approval_timeout</option><option>cancelled</option></select></label>
+      <label>Client<input name="client" placeholder="e.g. claude-code"></label>
+      <label>Since<select name="since"><option value="">Any time</option><option value="3600000">Last hour</option><option value="86400000">Last 24 hours</option><option value="604800000">Last 7 days</option><option value="2592000000">Last 30 days</option></select></label>
+      <label>Search<input name="q" placeholder="tool or error text"></label>
+      <button class="primary">Apply</button><button type="button" id="activity-export-json">Export JSON</button><button type="button" id="activity-export-csv">Export CSV</button>
+    </form>
+    <div id="activity-unavailable" class="warning" hidden>The MCP activity log is not available in this server process.</div>
+    <table id="activity-table" class="data"><thead></thead><tbody></tbody></table>
+    <button id="activity-more" hidden>Load older</button>
+    <footer id="activity-stats" class="muted"></footer>
+  </section>
+  <section id="settings" class="page" hidden>
+    <h1>Settings</h1>
+    <form id="settings-form" class="settings-grid">
+      <fieldset><legend>Limits</legend>
+        <label>Max SQL size (KiB)<input name="maxSqlKiB" type="number" min="16" max="4096" required></label>
+        <label>Agent result rows<input name="agentRows" type="number" min="1" max="100" required></label>
+        <label>Statement timeout (seconds)<input name="timeoutSeconds" type="number" min="1" max="3600" required></label>
+        <label>DBA memory budget<input name="memory" placeholder="256m"></label>
+      </fieldset>
+      <fieldset><legend>Approvals</legend>
+        <label>Approval prompt timeout (seconds)<input name="approvalTimeoutSeconds" type="number" min="10" max="3600"></label>
+        <p class="muted" id="approval-mode"></p>
+      </fieldset>
+      <p id="settings-overridden" class="warning" hidden></p>
+      <button class="primary">Save settings</button>
+    </form>
+    <form id="activity-settings" class="settings-grid">
+      <fieldset><legend>Activity log</legend>
+        <label>Maximum log size (MiB)<input name="maxMiB" type="number" min="16" max="10240" required></label>
+        <label>Keep failures for (days)<input name="failureRetentionDays" type="number" min="1" max="365" required></label>
+        <label class="checkbox-row"><input name="logArguments" type="checkbox"> Record tool arguments (secrets are always redacted)</label>
+        <p class="muted" id="activity-file"></p>
+        <div class="actions"><button class="primary">Save activity settings</button><button type="button" id="activity-clear" class="danger">Clear log…</button></div>
+      </fieldset>
+    </form>
+    <fieldset class="settings-grid" id="skills-settings"><legend>Agent skills</legend>
+      <p class="muted">The code-graph skill teaches Claude Code, GitHub Copilot, Codex and Windsurf to use this server's code and database tools. Installed here for your user account; use a repository's “Install skill” to add it to that repository instead. Edited copies are never overwritten without a backup.</p>
+      <table class="data" id="skills-table"><thead><tr><th>Client</th><th>Status</th><th>Location</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="actions"><button type="button" id="skills-install-all" class="primary">Install / update for all</button></div>
+    </fieldset>
+    <fieldset class="settings-grid"><legend>Driver downloads</legend>
+      <p class="muted">Maven, corporate mirrors, proxies and certificate trust for JDBC driver downloads.</p>
+      <div id="workspace-settings-menu" class="inline-menu"></div><span id="workspace-settings" hidden></span>
+    </fieldset>
+  </section>
+</main>
+<dialog id="repository-dialog"><form method="dialog" id="repository-form"><h2 id="repository-dialog-title">Add repository</h2>
+  <label>Directory<span class="path-field"><input name="path" required placeholder="C:\src\orders-app" autocomplete="off" spellcheck="false"><button type="button" id="repository-browse">Browse…</button></span></label>
+  <p class="muted">A directory inside a git work tree is registered as the repository root.</p>
+  <label>Name (optional)<input name="name" maxlength="120" placeholder="Defaults to the folder name"></label>
+  <p id="repository-error" class="warning" role="alert"></p>
+  <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary">Save</button></div></form></dialog>
+<dialog id="browse-overlay" aria-labelledby="browse-title"><div id="browse-card">
+  <div class="panel-title" id="browse-title">Add repository &mdash; pick a directory</div>
+  <div id="browse-path" title="Current directory"></div>
+  <ul id="browse-list"></ul>
+  <p id="browse-error" class="warning" role="alert" hidden></p>
+  <div id="browse-actions"><button type="button" id="browse-add">Add this folder</button><button type="button" id="browse-cancel">Cancel</button></div>
+</div></dialog>
+<dialog id="row-detail"><h2 id="row-detail-title">Request</h2><pre id="row-detail-body"></pre><div class="actions"><button id="row-detail-close">Close</button></div></dialog>
 <div id="toast" role="status" hidden></div>
-<dialog id="editor-pairing-dialog"><form method="dialog"><h2>Pair editor workspace</h2><p>This grants revision-checked Script draft and edit access only. It does not grant database access, execute SQL, or save files.</p><p id="editor-pairing-status" role="status">Not paired</p><label>Short-lived pairing code<input id="editor-pairing-code" readonly spellcheck="false"></label><div class="actions"><button id="editor-pairing-revoke" type="button">Revoke</button><button value="close">Close</button></div></form></dialog>
-<dialog id="settings-dialog"><form id="settings-form"><h2>DBA resource settings</h2><p id="yolo-settings-warning" role="status" hidden></p><p>Separate from the graph allowance. This is not a hard limit on total JVM, driver, or native memory.</p><label>Accounted allowance<input name="memory" value="256m" required></label><label>Concurrent query jobs<input name="concurrency" type="number" min="1" max="16" value="4" required></label><label>UI result row cap<input name="uiRows" type="number" min="1" max="10000" value="1000" required></label><label>Query timeout (seconds)<input name="timeoutSeconds" type="number" min="1" max="300" value="30" required></label><label>Comparison timeout (seconds)<input name="compareTimeoutSeconds" type="number" min="30" max="3600" value="900" required></label><p class="muted">Overall limit for loading comparison objects, comparing, and generating scripts. Individual queries still use the query timeout.</p><label>Comparison metadata limit (MiB, optional)<input name="compareMetadataMiB" type="number" min="1" max="256" step="1" placeholder="16 (default)"></label><p class="muted">Saved across restarts. Leave blank for 16 MiB per connection; range 1-256 MiB. Applies to new comparisons and their script revalidation, independently of editor limits. Larger comparisons also require sufficient accounted allowance (five times this limit, plus jobs).</p><label>Error decision timeout (seconds)<input name="decisionTimeoutSeconds" type="number" min="10" max="600" value="60" required></label><label>Agent approval timeout (seconds)<input name="approvalTimeoutSeconds" type="number" min="10" max="3600" value="300" required></label><p class="muted">The approval timeout is saved and applies to new requests. Pending requests keep their original deadline.</p><label>MCP session idle timeout (minutes)<input name="mcpSessionIdleTimeoutMinutes" type="number" min="1" max="10080" value="60" required></label><p class="muted">Saved for HTTP MCP sessions. Default: 60 minutes (1 hour). New sessions and activity renewals use this limit; idle sessions keep their current deadline and running calls remain protected.</p><pre id="telemetry"></pre><p class="muted">Other resource limits apply to this run. Active queries are not silently aborted when the allowance is reduced.</p><div class="actions"><button type="button" data-close="settings-dialog">Cancel</button><button type="submit">Apply</button></div></form></dialog>
-<dialog id="sql-error-decision"><div class="decision-heading"><h2>SQL statement failed</h2><button id="decision-close" type="button" aria-label="Cancel the remaining script" title="Cancel remaining script">×</button></div><p id="decision-context"></p><pre id="decision-message"></pre><p id="decision-impact"></p><p id="decision-countdown" class="muted"></p><div class="actions"><button id="decision-cancel" type="button">Cancel</button><button id="decision-skip" type="button">Skip all similar</button><button id="decision-continue" type="button">Continue</button></div></dialog>
-<dialog id="agents-dialog"><h2>MCP agent access</h2><p>Local MCP clients connect automatically without tokens or agent setup. They share the Trusted local agents identity, its request ownership and any approved read policies. Database operations still require human approval or an existing read grant. Manage shared read policies in Project databases.</p><div id="agent-list"></div><h3>Optional separate agent identity</h3><p>Named-token grants bind the connection name and stable ID to exact schema/object names. Use a separate identity only when you want distinct permissions and ownership. Use least-privilege database accounts.</p><form id="agent-form"><label>Agent name<input name="name" maxlength="120" required></label><label>Connection<select name="connectionId" required></select></label><label>Schema (exact name, no SQL quotes)<input name="schema" maxlength="128" required></label><label>Object names (one exact name per line)<textarea name="objects" required></textarea></label><button id="grant-agent" type="submit">Create read grant</button></form><label id="agent-token-label" hidden>Copy this token now; it will not be shown again.<textarea id="agent-token" readonly autocomplete="off" spellcheck="false"></textarea></label><p class="muted">Optional named identity: HTTP Authorization: Bearer token, or stdio CODE_GRAPH_DBA_AGENT_TOKEN. Leave these unset for trusted local access. Each connection-specific tool requires an explicit target.</p><button data-close="agents-dialog">Close</button></dialog>
-<dialog id="remove-connection-dialog" aria-labelledby="remove-connection-title" aria-describedby="remove-connection-description"><div class="decision-heading"><h2 id="remove-connection-title">Remove connection?</h2><button id="remove-connection-close" type="button" aria-label="Cancel removal" title="Cancel">×</button></div><p id="remove-connection-description">Remove <strong id="remove-connection-name"></strong> and its saved credentials? Open Script tabs will keep their contents but lose this connection. The database and its data will not be deleted.</p><p id="remove-connection-error" role="alert" hidden></p><div class="actions"><button id="remove-connection-cancel" type="button" autofocus>Cancel</button><button id="remove-connection-confirm" type="button">Remove Connection</button></div></dialog>
+<script type="module" src="/dba/app.js"></script>
 </body></html>

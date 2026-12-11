@@ -5,13 +5,14 @@ import java.util.regex.Pattern;
 
 /** Bounded lexical extraction for local-human JDBC scripts; preserves exact source text. */
 final class SqlScript {
+    static final int MAX_UNITS=256;
     record Unit(int index,String sql,int parameters) {}
     private static final Pattern GO=Pattern.compile("(?i)go"),GO_COUNT=Pattern.compile("(?i)go\\s+\\d+"),DELIMITER=Pattern.compile("(?i)delimiter(?:\\s+.*)?");
     private enum Mode {NORMAL,LINE,SINGLE,DOUBLE,BACKTICK,BRACKET,BLOCK,DOLLAR,ALTERNATIVE}
     private static final class State {Mode mode=Mode.NORMAL;int blockDepth;String dollar;char alternative;}
 
     static List<Unit> extract(String source) {
-        if(source==null||source.isBlank()||source.length()>16_384)throw new IllegalArgumentException("SQL must contain 1..16384 characters");
+        DbaLimits.sql(source);
         List<int[]> markers=new ArrayList<>();State state=new State();int lineStart=0;
         for(int i=0;i<=source.length();i++)if(i==source.length()||source.charAt(i)=='\n'){
             int contentEnd=i>lineStart&&source.charAt(i-1)=='\r'?i-1:i;String trimmed=source.substring(lineStart,contentEnd).strip();
@@ -31,13 +32,13 @@ final class SqlScript {
             pieces.add(source.substring(start[0]));
         }
         List<Unit> units=new ArrayList<>();
-        for(String piece:pieces){String sql=piece.strip();if(sql.isEmpty()||!executable(sql))continue;if(units.size()>=32)throw new IllegalArgumentException("A script may contain at most 32 execution units");units.add(new Unit(units.size()+1,sql,parameters(sql)));}
+        for(String piece:pieces){String sql=piece.strip();if(sql.isEmpty()||!executable(sql))continue;if(units.size()>=SqlScript.MAX_UNITS)throw new IllegalArgumentException("A script may contain at most "+SqlScript.MAX_UNITS+" statements");units.add(new Unit(units.size()+1,sql,parameters(sql)));}
         if(units.isEmpty())throw new IllegalArgumentException("SQL must contain an executable statement");
         return List.copyOf(units);
     }
 
     /** Oracle slash delimiters terminate PL/SQL units, while ordinary SQL still splits at semicolons. */
-    static List<Unit> extract(String source,String engine){return extract(source,engine,16384);}
+    static List<Unit> extract(String source,String engine){return extract(source,engine,DbaLimits.maxSqlBytes());}
     static List<Unit> extract(String source,String engine,int maximum){
         if(MysqlDialect.supports(engine))return MysqlScript.extract(source,maximum,MysqlScript.Mode.parse(""));
         if(!"oracle".equals(engine))return extract(source);
@@ -71,7 +72,7 @@ final class SqlScript {
     }
     private static void addOracleUnit(String text,List<Unit> units){
         String sql=text.strip();if(sql.isEmpty()||!executable(sql))return;
-        if(units.size()>=32)throw new IllegalArgumentException("A script may contain at most 32 execution units");
+        if(units.size()>=SqlScript.MAX_UNITS)throw new IllegalArgumentException("A script may contain at most "+SqlScript.MAX_UNITS+" statements");
         units.add(new Unit(units.size()+1,sql,parameters(sql)));
     }
 

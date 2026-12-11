@@ -74,13 +74,14 @@ class WorkspaceToolsTest {
             assertEquals(java.time.Instant.EPOCH, registry.lifecycle().status("alpha").lastActivityAt());
             tool("search_symbols").call(JSON.createObjectNode().put("query", "x")); // real activity, implicit alpha
             tool("search_symbols").call(JSON.createObjectNode().put("project", "missing").put("query", "x"));
-            time.set(java.time.Duration.ofHours(1).toNanos());
+            // Default idle TTL is 4h: beta (never active) expires at 4h; alpha (active at 30m) at 4h30m.
+            time.set(java.time.Duration.ofHours(4).toNanos());
             JsonNode roster = JSON.readTree(tool("list_projects").call(JSON.createObjectNode()).json());
             assertEquals(0, roster.get("projects").get(1).get("remainingSeconds").asInt());
             assertEquals(1, registry.lifecycle().expireIdle());
             assertEquals(List.of("beta"), removed);
             assertEquals(List.of("alpha"), registry.projectNames());
-            time.set(java.time.Duration.ofMinutes(90).toNanos());
+            time.set(java.time.Duration.ofMinutes(270).toNanos());
             assertEquals(1, registry.lifecycle().expireIdle());
             assertTrue(registry.projectNames().isEmpty());
             assertTrue(tool("index_status").call(JSON.createObjectNode()).error());

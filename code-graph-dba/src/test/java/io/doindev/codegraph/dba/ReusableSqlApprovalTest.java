@@ -21,7 +21,8 @@ class ReusableSqlApprovalTest extends StandaloneSqlApprovalTest {
         assertEquals("awaiting_approval",approvals.request(principal,"two",request("CREATE TABLE PUBLIC.THIRD_QA(ID INT)")).path("state").asText());
         for(String sql:List.of("CREATE VIEW PUBLIC.V AS SELECT 1","DROP TABLE PUBLIC.FIRST_QA","CREATE TABLE OTHER.X(ID INT)")){
             var pending=approvals.request(principal,"one",request(sql));assertEquals("awaiting_approval",pending.path("state").asText());
-            if(!pending.path("operation").path("eligible").asBoolean())for(String action:ReusableApprovals.ACTIONS)
+            // Similar-statement rules need an eligible category; exact "Always allow" choices stay available for any statement.
+            if(!pending.path("operation").path("eligible").asBoolean())for(String action:List.of(ReusableApprovals.SESSION,ReusableApprovals.SIMILAR))
                 assertThrows(IllegalArgumentException.class,()->approvals.decide("human",pending.path("id").asText(),action,true));
         }
         approvals.reusable.sessions.remove("one");assertTrue(approvals.reusable.list(principal).isEmpty());

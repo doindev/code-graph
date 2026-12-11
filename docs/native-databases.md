@@ -265,7 +265,7 @@ lock, uses XACT_ABORT and a bounded lock timeout, and supports rollback for the
 verified ordinary-table operation subset. Migration preparation has SQL Server
 identifier/type support and conservatively reports transaction guarantees separately.
 Native column/key/index/constraint capture supports structured comparisons.
-See [the designer](dba-table-designer.md) for recovery. Integrated/Kerberos/Entra
+Integrated/Kerberos/Entra
 auth certification, SQL Agent and backup/restore remain incomplete. Azure SQL is
 not certified by a local SQL Server container.
 

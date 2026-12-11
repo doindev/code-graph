@@ -12,7 +12,7 @@ import java.util.logging.Logger;
 
 /** Lazy pools with no minimum idle connections. Credentials are never included in errors. */
 final class Connections implements AutoCloseable {
-    private record Pool(HikariDataSource source,JarLoader loader,long opened) implements AutoCloseable {
+    private record Pool(HikariDataSource source,JarLoader loader,long opened,long borrowTimeoutMillis) implements AutoCloseable {
         public void close(){try{source.close();}finally{try{loader.loadClass(DriverCleanup.class.getName()).getMethod("deregister").invoke(null);}catch(Exception failure){ShutdownResources.failure("deregistering JDBC driver",failure);}ShutdownResources.close("JDBC driver loader",loader);}}
     }
     private final Profiles profiles;
@@ -20,7 +20,19 @@ final class Connections implements AutoCloseable {
     Connections(Profiles profiles){this.profiles=profiles;}
     ObjectNode profile(String id){return profiles.get(id);}
     boolean genericOnly(String id){return !Set.of("custom","postgresql","mysql","mariadb","sqlserver","oracle","db2","snowflake","h2","hsqldb","sqlite","duckdb").contains(profiles.get(id).path("templateId").asText("custom"));}
-    synchronized Connection open(String id) throws SQLException {
+    /** Never waits for a pooled connection while holding this lock: closers need it to hand connections back. */
+    Connection open(String id) throws SQLException {
+        Pool p=pool(id);long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(p.borrowTimeoutMillis());
+        while(true){
+            // Connections leave through eviction (never returned with a switched catalog/schema). A borrower that
+            // started waiting while the pool was full is not re-offered a replacement, so borrow in short attempts:
+            // each attempt asks the pool to create a connection if there is room.
+            try{return p.source().getConnection();}
+            catch(SQLTransientConnectionException starved){if(System.nanoTime()>=deadline||p.source().isClosed())throw starved;}
+        }
+    }
+    static final long BORROW_ATTEMPT_MILLIS=1000;
+    private synchronized Pool pool(String id) throws SQLException {
         if(DatabaseTransport.of(profiles.get(id))!=DatabaseTransport.JDBC)throw new IllegalArgumentException("This connection uses a native transport; use its native workspace/MCP command rather than SQL/JDBC tools");
         Pool p=pools.get(id);
         if(p==null){
@@ -40,11 +52,12 @@ final class Connections implements AutoCloseable {
                 if(settings.has("validationTimeout"))cfg.setValidationTimeout(settings.path("validationTimeout").asLong());
                 if(settings.has("idleTimeout"))cfg.setIdleTimeout(settings.path("idleTimeout").asLong());
                 if(settings.has("maxLifetime"))cfg.setMaxLifetime(settings.path("maxLifetime").asLong());
-                cfg.setPoolName("dba-"+id);cfg.setAutoCommit(false);cfg.setReadOnly(!url.startsWith("jdbc:sqlite:")&&!url.startsWith("jdbc:duckdb:")&&profile.path("readOnly").asBoolean(true));
-                p=new Pool(new HikariDataSource(cfg),loader,System.currentTimeMillis());pools.put(id,p);
+                cfg.setPoolName("dba-"+id);cfg.setAutoCommit(false);cfg.setReadOnly(!url.startsWith("jdbc:sqlite:")&&!url.startsWith("jdbc:duckdb:")&&profile.path("readOnly").asBoolean(false));
+                long borrowTimeout=cfg.getConnectionTimeout();cfg.setConnectionTimeout(Math.min(borrowTimeout,BORROW_ATTEMPT_MILLIS));
+                p=new Pool(new HikariDataSource(cfg),loader,System.currentTimeMillis(),borrowTimeout);pools.put(id,p);
             }catch(Exception e){if(loader!=null)try{loader.close();}catch(IOException ignored){}throw new SQLException("Could not initialize JDBC driver or vault credentials",e);}
         }
-        return p.source.getConnection();
+        return p;
     }
     synchronized void remove(String id){Pool p=pools.remove(id);if(p!=null)p.close();}
     synchronized ClassLoader driverLoader(String id){Pool pool=pools.get(id);return pool==null?getClass().getClassLoader():pool.loader;}
@@ -84,13 +97,13 @@ final class Connections implements AutoCloseable {
                 return new Target(id,c,null);
             }
             String current=Objects.toString(c.getCatalog(),"");
-            if(catalog!=null&&!catalog.isBlank()&&!catalog.equals(current)){
+            if(catalog!=null&&!catalog.isBlank()&&!catalog.equalsIgnoreCase(current)){
                 if(profiles.get(id).path("url").asText().startsWith("jdbc:postgresql:")){
                     c.close();c=null;DatabaseConnection other=openDatabase(id,catalog,30);return new Target(id,other.connection(),other);
                 }
                 // Vendors without catalog switching require a profile already targeting that catalog.
                 c.setCatalog(catalog);
-                if(!catalog.equals(c.getCatalog()))throw new SQLException("Driver did not select the requested catalog; save a connection targeting it explicitly");
+                if(!catalog.equalsIgnoreCase(Objects.toString(c.getCatalog(),"")))throw new SQLException("Driver did not select database '"+catalog+"' (current: '"+current+"'); use the database name configured on the connection, or omit database");
             }
             return new Target(id,c,null);
         }catch(Exception e){if(c!=null)discard(id,c);throw e;}
@@ -100,13 +113,15 @@ final class Connections implements AutoCloseable {
         if(schema==null||schema.isBlank())return;
         String product=c.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
         if(product.contains("oracle")){OracleDialect.selectSchema(c,schema,30);return;}
-        if(product.contains("mysql")||product.contains("mariadb")){if(!schema.equals(c.getCatalog())){c.setCatalog(schema);if(!schema.equals(c.getCatalog()))throw new SQLException("Requested schema was not selected");}return;}
+        if(product.contains("mysql")||product.contains("mariadb")){if(!schema.equalsIgnoreCase(c.getCatalog())){c.setCatalog(schema);if(!schema.equalsIgnoreCase(c.getCatalog()))throw new SQLException("Schema '"+schema+"' was not selected");}return;}
         if(!c.getMetaData().supportsSchemasInDataManipulation())return;
-        if(!schema.equals(c.getSchema())){c.setSchema(schema);if(!schema.equals(c.getSchema()))throw new SQLException("Requested schema was not selected; qualify names explicitly using a database-only binding");}
+        if(!schema.equalsIgnoreCase(c.getSchema())){c.setSchema(schema);if(!schema.equalsIgnoreCase(Objects.toString(c.getSchema(),"")))throw new SQLException("Schema '"+schema+"' was not selected (current: '"+c.getSchema()+"'); qualify object names with the schema instead");}
     }
     // Human SQL can change arbitrary session state. Never return its physical session to a pool.
-    synchronized void discard(String id,Connection connection)throws SQLException{Pool p=pools.get(id);if(p!=null)p.source.evictConnection(connection);else connection.close();}
+    void discard(String id,Connection connection)throws SQLException{Pool p;synchronized(this){p=pools.get(id);}if(p!=null&&!p.source.isClosed())p.source.evictConnection(connection);else connection.close();}
     String humanError(String id,Exception error){return profiles.redactError(id,HumanSql.failure(error));}
+    /** Removes this profile's vault secrets from driver text; an unknown id still gets pattern-based redaction. */
+    String redact(String id,String message){return id==null||id.isEmpty()?message:profiles.redactError(id,message);}
     synchronized int count(){return pools.size();}
     synchronized void reap(){long now=System.currentTimeMillis();var it=pools.entrySet().iterator();while(it.hasNext()){Pool p=it.next().getValue();if(now-p.opened>300_000&&p.source.getHikariPoolMXBean().getActiveConnections()==0){p.close();it.remove();}}}
     public synchronized void close(){for(Pool pool:pools.values())ShutdownResources.close("JDBC pool",pool);pools.clear();}

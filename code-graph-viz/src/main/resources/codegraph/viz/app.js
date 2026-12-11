@@ -55,7 +55,7 @@ const state = {
   galaxyLang: '',
   mcpEndpoint: null, // from /api/server
   mutable: false,    // from /api/server — gates the add/reindex/remove UI entirely
-  projectTtlSeconds: 3600,
+  projectTtlSeconds: 14400,
   projectInstance: null,
   roster: [],
   rosterAt: 0,
@@ -940,7 +940,7 @@ function renderLegend() {
 
 function applyServerInfo(info) {
   state.graphStorage = info.graphStorage ?? { mode: 'memory' };
-  state.projectTtlSeconds = info.projectTtlSeconds ?? 3600;
+  state.projectTtlSeconds = info.projectTtlSeconds ?? 14400;
   state.mcpEndpoint = info.mcpEndpoint;
   state.mutable = info.mutable === true;
   $('welcome-dba').classList.toggle('hidden', !info.dbaEnabled);

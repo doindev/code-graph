@@ -23,6 +23,7 @@ final class ApprovalQueue implements AutoCloseable {
     static final class Request{
         final ObjectNode value;final String principal;final AutoCloseable hold;String state="awaiting_approval",jobId="";boolean released,admitted;
         String mcpSession,policyId; ReadQueries.Analysis readAnalysis; JsonNode readCatalog; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
+        List<UnitCover> unitCover;
         Request(ObjectNode v,String p,AutoCloseable h){value=v;principal=p;hold=h;}
         synchronized void release(){if(!released){released=true;try{hold.close();}catch(Exception ignored){}}}
     }
@@ -50,7 +51,7 @@ final class ApprovalQueue implements AutoCloseable {
         return request(principal,mcpSession,input,catalog?"ddl_inspection":null,!allowReview);
     }
     synchronized JsonNode planTool(String principal,String mcpSession,JsonNode input,boolean analyze,boolean allowReview){
-        ObjectNode approval=((ObjectNode)input).deepCopy();String sql=Profiles.text(input,"sql",16384);approval.put("sql","EXPLAIN "+sql);
+        ObjectNode approval=((ObjectNode)input).deepCopy();String sql=DbaLimits.sql(input,"sql");approval.put("sql","EXPLAIN "+sql);
         return request(principal,mcpSession,approval,null,!allowReview,r->{
             r.value.put("planSql",sql).put("planAnalyze",analyze);r.value.set("planScope",r.scope.deepCopy());
             ObjectNode target=Profiles.JSON.createObjectNode();for(String key:List.of("bindingId","connectionId","connectionName","database","schema"))if(input.has(key))target.set(key,input.get(key));r.value.set("planRequest",target);
@@ -89,7 +90,7 @@ final class ApprovalQueue implements AutoCloseable {
         return request(principal,mcpSession,input,trustedCategory,requireReusableRead,initialize,false);
     }
     private JsonNode request(String principal,String mcpSession,JsonNode input,String trustedCategory,boolean requireReusableRead,java.util.function.Consumer<Request> initialize,boolean forceExactReview){
-        reap();Set<String> keys=Set.of("bindingId","connectionId","connectionName","database","schema","sql","parameters","purpose","autoCommit","requestId");input.fieldNames().forEachRemaining(k->{if(!keys.contains(k)&&!(trustedCategory!=null&&k.equals("catalogArguments")))throw new IllegalArgumentException("Unexpected live request field: "+k);});
+        reap();Set<String> keys=Set.of("bindingId","connectionId","connectionName","database","schema","sql","parameters","purpose","autoCommit","requestId","repositoryName");input.fieldNames().forEachRemaining(k->{if(!keys.contains(k)&&!(trustedCategory!=null&&k.equals("catalogArguments")))throw new IllegalArgumentException("Unexpected live request field: "+k);});
         if(mcpSession!=null&&!reusable.sessions.alive(mcpSession,principal))throw new SecurityException("MCP session expired");
         agents.authorization.requireSession(principal,mcpSession);
         boolean bound=input.has("bindingId");
@@ -99,7 +100,7 @@ final class ApprovalQueue implements AutoCloseable {
         ObjectNode b=bound?contexts.authorized(principal,bindingId,true):Profiles.JSON.createObjectNode().put("connectionId",Profiles.text(input,"connectionId",36));
         ObjectNode p=profiles.get(b.path("connectionId").asText());
         if(!bound&&!Profiles.nameKey(p.path("name").asText()).equals(Profiles.nameKey(Profiles.text(input,"connectionName",120))))throw new SecurityException("Connection name does not match its stable ID");
-        String sql=Profiles.text(input,"sql",65536),purpose=Profiles.text(input,"purpose",2000),requestId=Profiles.text(input,"requestId",100);
+        String sql=DbaLimits.sql(input,"sql"),purpose=Profiles.text(input,"purpose",2000),requestId=Profiles.text(input,"requestId",100);
         JsonNode parameters=input.has("parameters")?input.path("parameters"):Profiles.JSON.createArrayNode();HumanSql.checkParameters(parameters);
         if(agents.authorization.automatic&&!forceExactReview){var units=SqlScript.extract(sql);if(units.stream().mapToInt(SqlScript.Unit::parameters).sum()!=parameters.size())throw new IllegalArgumentException("SQL parameter marker/value counts differ; nothing was executed");}
         ObjectNode fingerprintInput=((ObjectNode)input).deepCopy();String hash=CatalogScanner.hash(fingerprintInput.toString());
@@ -115,7 +116,10 @@ final class ApprovalQueue implements AutoCloseable {
             .put("type","live_sql").put("sql",sql).put("purpose",purpose).put("autoCommit",input.path("autoCommit").asBoolean(false)).put("createdAt",clock.getAsLong()).put("expiresAt",clock.getAsLong()+approvalTimeout.getAsInt()*1000L)
             .put("profileRevision",ProjectContexts.profileRevision(p));value.set("parameters",parameters.deepCopy());value.set("classification",classify(sql));
         if(bound)value.put("bindingId",bindingId).put("projectId",b.path("projectId").asText()).put("project",b.path("projectName").asText()).put("environment",b.path("environment").asText()).put("role",b.path("role").asText()).put("snapshotFingerprint",contexts.fingerprint(bindingId));
-        else{value.put("database",input.path("database").asText("")).put("schema",input.path("schema").asText(""));value.putObject("target").put("connectionId",p.path("id").asText()).put("connectionName",p.path("name").asText()).put("database",permissionScope.path("database").asText("Saved connection default (no project binding)"));}
+        else{if(!p.path("environment").asText("").isBlank())value.put("environment",ConnectionDraft.environment(p.path("environment").asText()));
+            // Display only: the server-resolved repository the agent addressed (never part of the permission scope).
+            if(!input.path("repositoryName").asText("").isBlank())value.put("repositoryName",Profiles.text(input,"repositoryName",200));
+            value.put("database",input.path("database").asText("")).put("schema",input.path("schema").asText(""));value.putObject("target").put("connectionId",p.path("id").asText()).put("connectionName",p.path("name").asText()).put("database",permissionScope.path("database").asText("Saved connection default (no project binding)"));}
         value.set("operation",operation.json());value.set("permissionScope",ApprovalScope.display(permissionScope));value.put("agentName",agents.isTrustedLocal(principal)?"Trusted local agents":agents.agent(principal).path("name").asText());
         value.put("identityNotice",agents.isTrustedLocal(principal)?"Persistent grants are shared by Trusted local agents. Session grants apply only to this logical MCP session.":"Permissions belong to this agent identity; temporary grants apply only to this logical MCP session.");
         value.set("approvalChoices",choices(operation,mcpSession!=null&&reusable.sessions.alive(mcpSession,principal)));
@@ -143,8 +147,13 @@ final class ApprovalQueue implements AutoCloseable {
             }
         }catch(IllegalArgumentException unsupported){readChoice.put("reason",unsupported.getMessage());}
         ObjectNode matched=forceExactReview||agents.authorization.automatic?null:reusable.match(principal,mcpSession,value,permissionScope,operation);
+        List<UnitCover> unitCover=null;
         ArrayNode readProof=readAnalysis==null||forceExactReview||agents.authorization.automatic?null:readCatalog==null?
             reads.match(principal,mcpSession,permissionScope,readAnalysis.relations()):reads.catalogMatch(principal,mcpSession,permissionScope,readCatalog);
+        if(!forceExactReview&&!agents.authorization.automatic&&matched==null&&readProof==null&&trustedCategory==null&&parameters.isEmpty()&&!value.has("migrationPlanId")){
+            unitCover=coverUnits(principal,mcpSession,value,permissionScope,sql);
+            if(unitCover==null){ArrayNode coverage=statementCoverage(principal,mcpSession,value,permissionScope,sql);if(coverage.size()>1)value.set("statementCoverage",coverage);}
+        }
         if(requireReusableRead&&!agents.authorization.automatic&&(matched==null&&readProof==null))throw new SecurityException("No reusable read permission matches; enable an approval channel to review this request");
         Request r=new Request(value,principal,bound?contexts.hold(bindingId):()->{});r.mcpSession=mcpSession;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;r.readCatalog=readCatalog;if(initialize!=null)initialize.accept(r);
         hash=CatalogScanner.hash(hash+value.path("migrationPlanId").asText()+value.path("migrationPlanHash").asText());value.put("requestHash",hash);
@@ -156,12 +165,60 @@ final class ApprovalQueue implements AutoCloseable {
         if(agents.authorization.automatic){AgentAuthorization.approved(value);try{validate(r);agents.authorization.audit(principal,mcpSession,value.path("type").asText(),r.scope);submit(r,"startup_yolo");}catch(RuntimeException failure){r.state="failed_to_submit";r.release();releaseAdmission(r);throw failure;}}
         else if(readProof!=null){useReadPolicy(r,readProof);submit(r,"select_permission");}
         else if(matched!=null){usePolicy(r,matched);submit(r,"reusable_policy");}
+        else if(unitCover!=null){r.unitCover=unitCover;value.put("authorizationReason","Every statement is covered by saved permissions");submit(r,"script_permissions");}
         else if(!forceExactReview&&verifiedRead&&!input.has("database")&&!input.has("schema")&&agents.permitsRead(principal,"query",b)){value.put("authorizationReason","Legacy read policy (unchanged scope)");submit(r,"legacy_policy");}
         if(r.state.equals("awaiting_approval"))onPending.accept(value.path("id").asText());return status(r,false);
     }
+    /** A statement of a multi-statement script that an existing rule already covers. */
+    record UnitCover(String sql,ObjectNode value,ReusableOperation.Result operation,String policyId,ArrayNode readProof){}
+    /** A reusable decision must be one the reviewer was actually offered (migration reviews, for example, offer only Allow once). */
+    private static boolean offered(Request r,String action){
+        for(JsonNode choice:r.value.path("approvalChoices"))if(choice.path("action").asText().equals(action))return choice.path("enabled").asBoolean()&&(ReusableApprovals.exact(action)||r.operation.eligible());
+        return false;
+    }
     static ArrayNode choices(ReusableOperation.Result op,boolean sessionAlive){
-        ArrayNode out=Profiles.JSON.createArrayNode();String[] labels={"Allow once","Always allow","Allow similar for this MCP session","Always allow similar"};String[] actions={"approve_once",ReusableApprovals.EXACT,ReusableApprovals.SESSION,ReusableApprovals.SIMILAR};
-        for(int i=0;i<actions.length;i++)out.addObject().put("action",actions[i]).put("label",labels[i]).put("enabled",i==0||op.eligible()&&sessionAlive).put("reason",i==0?"Execute this request once":!op.eligible()?op.reason():!sessionAlive?"A live validated MCP session is required":op.reason()).put("lifetime",i==0?"once":i==2?"mcp_session":"until_revoked").put("match",i==0?"request":i==1?"exact":"category");return out;
+        ArrayNode out=Profiles.JSON.createArrayNode();
+        String[] labels={"Allow once","Always allow this session","Always allow","Allow similar statements this session","Always allow similar statements"};
+        String[] actions={"approve_once",ReusableApprovals.SESSION_EXACT,ReusableApprovals.EXACT,ReusableApprovals.SESSION,ReusableApprovals.SIMILAR};
+        String[] lifetimes={"once","mcp_session","until_revoked","mcp_session","until_revoked"};
+        for(int i=0;i<actions.length;i++){
+            boolean exact=i<3,enabled=i==0||sessionAlive&&(exact||op.eligible());
+            String reason=i==0?"Run this request once":!sessionAlive?"A live MCP session is required":exact?(i==1?"Run this exact statement again without asking until this agent session ends":"Run this exact statement against this target without asking, for all local agents, until revoked"):op.eligible()?op.reason():op.reason();
+            out.addObject().put("action",actions[i]).put("label",labels[i]).put("enabled",enabled).put("reason",reason).put("lifetime",lifetimes[i]).put("match",i==0?"request":exact?"exact":"category");
+        }
+        return out;
+    }
+    /** Per-statement coverage: every unit of a script must be covered by a SELECT permission or a saved rule. */
+    private List<UnitCover> coverUnits(String principal,String mcpSession,ObjectNode value,ObjectNode scope,String sql){
+        List<SqlScript.Unit> units;
+        try{units=SqlScript.extract(sql,scope.path("vendor").asText(""));}catch(RuntimeException unsplittable){return null;}
+        if(units.size()<2)return null;
+        List<UnitCover> out=new ArrayList<>();
+        for(SqlScript.Unit unit:units){
+            if(unit.parameters()>0)return null;
+            String u=unit.sql();
+            try{
+                ReadQueries.Analysis a=ReadQueries.analyze(u,scope);
+                if(!a.functions()){ArrayNode proof=reads.match(principal,mcpSession,scope,a.relations());if(proof!=null){out.add(new UnitCover(u,null,null,null,proof));continue;}}
+            }catch(IllegalArgumentException notCoveredRead){/* try statement rules */}
+            ObjectNode unitValue=value.deepCopy().put("sql",u);unitValue.set("parameters",Profiles.JSON.createArrayNode());
+            ReusableOperation.Result op=ReusableOperation.classify(u,scope);
+            ObjectNode policy=reusable.match(principal,mcpSession,unitValue,scope,op);
+            if(policy==null)return null;
+            out.add(new UnitCover(u,unitValue,op,policy.path("id").asText(),null));
+        }
+        return out;
+    }
+    /** Coverage of each statement for the approval prompt's per-statement badges. */
+    private ArrayNode statementCoverage(String principal,String mcpSession,ObjectNode value,ObjectNode scope,String sql){
+        ArrayNode out=Profiles.JSON.createArrayNode();List<SqlScript.Unit> units;
+        try{units=SqlScript.extract(sql,scope.path("vendor").asText(""));}catch(RuntimeException unsplittable){return out;}
+        for(SqlScript.Unit unit:units){
+            ObjectNode row=out.addObject().put("index",unit.index()).put("sql",ReusableApprovals.abbreviated(unit.sql())).put("allowed",false);
+            try{ReadQueries.Analysis a=ReadQueries.analyze(unit.sql(),scope);row.put("kind","select");if(!a.functions()&&reads.match(principal,mcpSession,scope,a.relations())!=null){row.put("allowed",true).put("rule","SELECT permission");continue;}}catch(IllegalArgumentException notRead){row.put("kind","statement");}
+            if(unit.parameters()==0){ObjectNode unitValue=value.deepCopy().put("sql",unit.sql());unitValue.set("parameters",Profiles.JSON.createArrayNode());ObjectNode policy=reusable.match(principal,mcpSession,unitValue,scope,ReusableOperation.classify(unit.sql(),scope));if(policy!=null)row.put("allowed",true).put("rule",policy.path("match").asText().equals("exact")?"Always allow (exact)":"Always allow similar");}
+        }
+        return out;
     }
     private void usePolicy(Request r,JsonNode policy){r.policyId=policy.path("id").asText();r.value.set("matchedPolicy",policy.deepCopy());r.value.put("authorizationReason","Matched "+policy.path("match").asText()+" permission within the exact target scope");r.value.set("reusableScope",r.scope.deepCopy());r.value.put("reusableRead",r.operation.readOnly());}
     private void useReadPolicy(Request r,ArrayNode proof){
@@ -202,7 +259,7 @@ final class ApprovalQueue implements AutoCloseable {
         }
         if(ReusableApprovals.ACTIONS.contains(action)){
             if(!acknowledged)throw new IllegalArgumentException("An explicit human approval decision is required");
-            validate(r);if(!r.operation.eligible())throw new IllegalArgumentException("Reusable approval unavailable: "+r.operation.reason());
+            validate(r);if(!offered(r,action))throw new IllegalArgumentException("Reusable approval unavailable: "+(ReusableApprovals.exact(action)?"this request only offers Allow once":r.operation.reason()));
             record(r,"authorized_"+action,session);
             ObjectNode policy=reusable.grant(r.principal,r.mcpSession,action,r.value,r.scope,r.operation);usePolicy(r,policy);submit(r,session);return status(r,true);
         }
@@ -226,6 +283,7 @@ final class ApprovalQueue implements AutoCloseable {
         }
         if(r.readProof!=null)reads.require(r.principal,r.mcpSession,r.readProof);
         if(r.policyId!=null)reusable.require(r.policyId,r.principal,r.mcpSession,r.value,r.scope,r.operation);
+        if(r.unitCover!=null)for(UnitCover u:r.unitCover){if(u.readProof()!=null)reads.require(r.principal,r.mcpSession,u.readProof());else reusable.require(u.policyId(),r.principal,r.mcpSession,u.value(),r.scope,u.operation());}
     }
     synchronized JsonNode cancel(String principal,String id){Request r=require(principal,id);if(r.state.equals("awaiting_approval")){r.state="cancelled";r.release();record(r,"cancelled","");}else if(!r.jobId.isEmpty()&&r.state.equals("submitted")){jobs.cancel(jobs.require("agent:"+principal,r.jobId));record(r,"cancellation_requested","");}return status(r,false);}
     private Request require(String principal,String id){Request r=requests.get(id);if(r==null||!r.principal.equals(principal))throw new SecurityException("Approval request is not owned by this agent");return r;}

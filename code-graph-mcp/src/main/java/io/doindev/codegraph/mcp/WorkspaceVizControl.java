@@ -63,6 +63,16 @@ public final class WorkspaceVizControl implements VizControl {
 
     @Override public ProjectLifecycle lifecycle() { return registry.lifecycle(); }
 
+    /** Applies the reviewed draft, then persists only the values that were accepted. */
+    @Override public void applySettings(String projectTtl, String graphMemory) {
+        synchronized (this) {
+            VizControl.super.applySettings(projectTtl, graphMemory);
+            ServerSettings settings = ServerSettings.load();
+            if (projectTtl != null) settings.putText(Main.SETTING_PROJECT_TTL, projectTtl.trim());
+            if (graphMemory != null) settings.putText(Main.SETTING_GRAPH_MEMORY, graphMemory.trim());
+        }
+    }
+
     @Override
     public boolean mutable() {
         return mutable;

@@ -20,8 +20,14 @@ class ProjectLifecycleTest {
     private void advance(long seconds) { nanos.addAndGet(Duration.ofSeconds(seconds).toNanos()); }
     private long add(String name) { return lifecycle.register(name, () -> {}); }
 
+    /** Timing scenarios below are written against a one-hour policy; the default itself is asserted separately. */
+    @org.junit.jupiter.api.BeforeEach void oneHourPolicy() {
+        lifecycle.setTtl(Duration.ofHours(1));
+    }
+
     @Test void parsesDefaultsDurationsAndRejectsBadValues() {
-        assertEquals(Duration.ofHours(1), lifecycle.ttl());
+        assertEquals(Duration.ofHours(4), ProjectLifecycle.DEFAULT_TTL);
+        assertEquals(Duration.ofHours(4), new ProjectLifecycle(removed::add).ttl());
         assertEquals(Duration.ofMinutes(30), ProjectLifecycle.parseTtl("30m"));
         assertEquals(Duration.ofSeconds(90), ProjectLifecycle.parseTtl("90s"));
         assertEquals(Duration.ofDays(2), ProjectLifecycle.parseTtl("2d"));
@@ -30,7 +36,7 @@ class ProjectLifecycleTest {
         }
         assertThrows(IllegalArgumentException.class, () -> lifecycle.setTtl(Duration.ZERO));
         assertThrows(IllegalArgumentException.class, () -> lifecycle.setTtl(Duration.ofDays(Long.MAX_VALUE / 86400)));
-        assertEquals(Duration.ofHours(1), lifecycle.ttl());
+        assertEquals(Duration.ofHours(1), lifecycle.ttl(), "rejected values leave the policy unchanged");
     }
 
     @Test void listingsArePassiveAndOnlyTheUsedProjectIsRenewed() {
@@ -86,6 +92,7 @@ class ProjectLifecycleTest {
     @Test void wallClockChangesDoNotChangeIdleDecisionsAndCloseReleasesEntries() {
         AtomicLong wall = new AtomicLong();
         try (var policy = new ProjectLifecycle(removed::add, nanos::get, () -> Instant.ofEpochSecond(wall.get()))) {
+            policy.setTtl(Duration.ofHours(1));
             policy.register("a", () -> {});
             wall.set(1_000_000);
             assertEquals(0, policy.expireIdle());

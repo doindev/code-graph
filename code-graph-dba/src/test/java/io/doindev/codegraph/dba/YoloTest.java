@@ -114,7 +114,7 @@ class YoloTest {
     }
     @Test void syntaxAndParametersFailBeforeExecutingAnything()throws Exception{
         create(false);
-        for(String sql:List.of("SELECT 'unterminated","SELECT ?","DELIMITER $$\nSELECT 1","SELECT 1;".repeat(33))){
+        for(String sql:List.of("SELECT 'unterminated","SELECT ?","DELIMITER $$\nSELECT 1","SELECT 1;".repeat(SqlScript.MAX_UNITS+1))){
             ObjectNode input=target();input.setAll(request());input.put("sql",sql);
             assertThrows(IllegalArgumentException.class,()->call("dba_request_live_sql",input),sql);
         }

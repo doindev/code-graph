@@ -149,7 +149,7 @@ final class DbaInputSchemas {
         if(operation.equals("dba_apply_editor_edit"))props.withObject("text").put("maxLength",65536);
         if (props.has("connectionName")) props.withObject("connectionName").put("minLength", 1).put("maxLength", 120);
         if (props.has("objectId")) props.withObject("objectId").put("minLength", 1).put("maxLength", 64);
-        if (props.has("sql")) props.withObject("sql").put("minLength", 1).put("maxLength", 16384);
+        if (props.has("sql")) props.withObject("sql").put("minLength", 1); // size limit is a persisted server setting (DBA → Settings → Limits)
         if (props.has("offset")) props.withObject("offset").put("minimum", 0).put("maximum",
                 operation.equals("dba_get_indexed_ddl") ? 4 << 20 : operation.equals("dba_get_indexed_properties") ? 10000 : 50000);
         if (props.has("limit")) props.withObject("limit").put("minimum", 1).put("maximum", 100);

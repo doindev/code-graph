@@ -31,7 +31,7 @@ final class HumanSql {
     static ObjectNode execute(QueryJobs.Job job,Connection connection,String source,JsonNode values,int decisionTimeout,Function<Exception,String> safeError)throws Exception {
         boolean oracle=OracleDialect.isOracle(connection);
         String engine=ExplainPlans.engine(connection.getMetaData());boolean mysql=MysqlDialect.supports(engine);if(!oracle){if(mysql||engine.equals("postgresql"))NativeParameters.check(values,engine);else checkParameters(values);}
-        List<SqlScript.Unit> units=mysql?MysqlScript.extract(source,16384,MysqlScript.Mode.parse(MysqlDialect.mode(job,connection))):SqlScript.extract(source,engine);int expected=units.stream().mapToInt(SqlScript.Unit::parameters).sum();
+        List<SqlScript.Unit> units=mysql?MysqlScript.extract(source,DbaLimits.maxSqlBytes(),MysqlScript.Mode.parse(MysqlDialect.mode(job,connection))):SqlScript.extract(source,engine);int expected=units.stream().mapToInt(SqlScript.Unit::parameters).sum();
         if(expected!=values.size())throw new IllegalArgumentException("Script contains "+expected+" prepared parameter marker"+(expected==1?"":"s")+" but "+values.size()+" value"+(values.size()==1?" was":"s were")+" supplied; nothing was executed");
         Totals totals=new Totals(job);ArrayNode statements=totals.out.putArray("statements");int bindingOffset=0;for(var unit:units){statements.addObject().put("index",unit.index()).put("sql",unit.sql()).put("parameterOffset",bindingOffset).put("parameterCount",unit.parameters());bindingOffset+=unit.parameters();}
         boolean autoCommit=connection.getAutoCommit(),savepoints=!autoCommit&&connection.getMetaData().supportsSavepoints();int parameterOffset=0;Set<ErrorKey> ignored=new HashSet<>();

@@ -2,120 +2,189 @@ package io.doindev.codegraph.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.doindev.codegraph.dba.DbaRuntime;
 import io.doindev.codegraph.tools.*;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
-/** Local-identity catalog tools plus exact human approvals for administration and SQL. */
+/**
+ * The agent database toolset: a small set of blocking request/response tools. Connections are managed
+ * by the user in the /dba page; agents address them by repository + connection name and never see
+ * credentials, URLs, hosts or usernames.
+ */
 public final class DbaMcpTools {
-    public static final String PRINCIPAL="codegraph.dba.principal";
-    public static final String SESSION="codegraph.dba.session";
-    private static final ObjectMapper JSON=new ObjectMapper();
-    private DbaMcpTools(){}
-    public static List<GraphTool> tools(DbaRuntime runtime,Supplier<String> stdioPrincipal){
-        return tools(runtime,stdioPrincipal,runtime!=null&&runtime.editorPairingEnabled());
-    }
-    /** Schema-only inventory for documentation. Never starts a runtime or opens a connection. */
-    static List<GraphTool> definitions(){return tools(null,null,true);}
-    private static List<GraphTool> tools(DbaRuntime runtime,Supplier<String> stdioPrincipal,boolean editor){
-        List<GraphTool> tools=new ArrayList<>();
-        tools.add(tool(runtime,stdioPrincipal,"dba_capture_schema","Capture a bounded schema observation as an asynchronous retained job, requiring existing catalog permission for bindingId or exact connection UUID/name/database/schema. No data records or migration SQL are executed. Partial inventories never prove removal; release the job when no longer needed.",List.of(),Map.of("bindingId","string","connectionId","string","connectionName","string","database","string","schema","string")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_compare_schemas","Compare two completed retained schema capture job IDs owned by this agent. Reauthorizes both exact targets. Reports structural, definition-text and cross-engine compatibility differences; never infers renames, removals from incomplete inventories or generates migration SQL.",List.of("leftSnapshotId","rightSnapshotId"),Map.of("limit","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_prepare_migration","Prepare a bounded migration artifact from a completed retained schema snapshot and either explicit structured changes or supplied DDL. Returns reviewed SQL plus a machine-readable manifest; executes nothing and never infers renames, cascading or backfills.",List.of("snapshotId"),Map.of("changes","array","sql","string","name","string","purpose","string")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_validate_migration","Reauthorize the exact target and recapture its bounded schema fingerprint before application. Executes no migration SQL and does not claim a rehearsal.",List.of("planId"),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_prepare_migration_rehearsal","Prepare a separately retained rehearsal plan for an independently authorized disposable schema snapshot. Reviews bounded setup SQL, synthetic fixture INSERTs, the source migration, and validation SELECTs together. Rejects the source target and aliases; executes nothing during preparation.",List.of("planId","rehearsalSnapshotId"),Map.of("setupSql","string","fixtureSql","string","checks","array","name","string","purpose","string")));
-        tools.add(tool(runtime,stdioPrincipal,"validate_database_contracts","Compare incrementally indexed static SQL/ORM mappings with an owned authorized schema snapshot. Reports evidence, confidence and uncertainty; missing observations never prove that an object is unused or absent.",List.of("snapshotId"),Map.of("projectId","string","limit","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"compare_query_plans","Compare two completed retained estimated-plan jobs using normalized structural evidence while retaining raw vendor evidence in the source jobs. Never compares cross-vendor cost units or labels every scan a regression.",List.of("leftPlanId","rightPlanId"),Map.of("limit","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_capabilities","Report authorized target capabilities and cached vendor/version. live=true submits a bounded JDBC metadata observation job for this exact target (catalog permission required), including standalone targets. Unobserved servers remain unknown, not inferred from templates.",List.of(),Map.of("bindingId","string","connectionId","string","connectionName","string","database","string","schema","string","live","boolean")));
-        tools.add(tool(runtime,stdioPrincipal,"get_workspace_context","Get bounded authorized project, environment, role, connection and freshness summaries without connecting profiles, scanning catalogs or renewing activity. Discovery grants no permissions.",List.of(),Map.of("limit","integer","cursor","string")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_list_templates","Page through public JDBC templates, driver recipes and property descriptors without downloads, credentials, database connections or scans. Template availability is not advanced-workflow certification.",List.of(),Map.of("templateId","string","limit","integer","cursor","string")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_list_project_databases","List authorized application database bindings with canonical environment, logical role, purpose, scope, freshness and effective permissions. Listing alone does not renew activity.",List.of(),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_my_permissions","List legacy, exact/category and configurable SELECT permissions, including selected connection/database/schema/object scopes, revisions, lifetimes, active-session labels and last use. Broad scopes include future objects; grants are additive and human-managed only. Never returns credentials.",List.of(),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_list_my_created_connections","List stable IDs, names, creation request IDs, timestamps and bindings for profiles created through this agent. Creation never grants access.",List.of(),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_search_objects","Search an authorized cached database snapshot. Supply bindingId OR standalone connectionId, exact connectionName and database, with optional schema. Standalone scopes scan on demand and expire after 30 idle minutes. Prefer generation-bound cursors.",List.of("bindingId"),Map.of("query","string","kind","string","offset","integer","limit","integer","searchDefinitions","boolean","cursor","string")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_indexed_ddl","Read bounded DDL chunks from an authorized cached snapshot.",List.of("bindingId","objectId"),Map.of("offset","integer","length","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_indexed_properties","Read cached columns, indexes, primary keys, foreign keys or privileges in bounded pages.",List.of("bindingId","objectId"),Map.of("section","string","offset","integer","limit","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_database_dependencies","Read bounded cached dependency edges for an indexed object.",List.of("bindingId","objectId"),Map.of("offset","integer","limit","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_find_code_references","Find candidate code locations for an indexed database object; dynamic SQL can remain unresolved.",List.of("bindingId","objectId"),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_scan_status","Inspect per-target current and last catalog runs, phases, timestamps, counts and failures without renewing activity. Wait up to 5000ms with afterScanRevision for progress or completion, or afterGeneration for a newer snapshot or an idle target. A wait timeout is not scan completion; at most four waiters.",List.of("bindingId"),Map.of("afterGeneration","integer","afterScanRevision","integer","waitMillis","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_refresh_catalog","Request a bounded catalog scan for an authorized binding or explicit standalone connection/database/schema. Coalesces active scans; does not write to the database. Inspect currentRun/lastRun; optionally wait with afterScanRevision or afterGeneration. Acknowledgement is not completion.",List.of("bindingId"),Map.of("afterGeneration","integer","afterScanRevision","integer","waitMillis","integer")));
+    public static final String PRINCIPAL = "codegraph.dba.principal";
+    public static final String SESSION = "codegraph.dba.session";
+    private static final ObjectMapper JSON = new ObjectMapper();
 
-        tools.add(tool(runtime,stdioPrincipal,"dba_list_connections","List stable connection IDs/names without credentials or URLs. Trusted local clients can discover connections without setup; database access is checked separately. Optional named-token clients retain their grant-filtered roster.",List.of(),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_metadata","Read scoped metadata (databases, schemas, tables, columns, keys or indexes). SELECT permissions also authorize metadata within their selected targets. Use bindingId or connectionId plus exact connectionName.",List.of("connectionName"),Map.of("schema","string","object","string","kind","string","offset","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_get_object_ddl","Inspect supported PostgreSQL, MySQL/MariaDB and SQL Server object definitions through scoped catalog permission; partial or inaccessible definitions are labeled. Table/view grants include their definitions; routine definitions need schema coverage. MySQL/MariaDB support database definitions. Never creates objects. Returns an asynchronous operation or job.",List.of("connectionName"),Map.of("schema","string","object","string","objectType","string")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_explain_query","Get an estimated SELECT plan without execution-based analysis under legacy or scoped explain permission. Returns an asynchronous operation or job.",List.of("connectionName","sql"),Map.of("parameters","array")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_analyze_query_plan","Analyze an estimated SELECT plan without EXPLAIN ANALYZE or database ANALYZE.",List.of("connectionName","sql"),Map.of("parameters","array")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_execute_read_query","Run one read-only SELECT asynchronously with at most 100 rows/1 MiB. Versioned SELECT permissions support joins, nonrecursive CTEs, unions, grouping and verified built-ins within approved targets; older grants keep their original grammar.",List.of("connectionName","sql"),Map.of("parameters","array")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_job_status","Get this agent's bounded job state/result and revision. Optional waitMillis (0..5000) waits for a change after afterRevision or terminal completion; timeout does not mean completion.",List.of("jobId"),Map.of("afterRevision","integer","waitMillis","integer")));
-        tools.add(tool(runtime,stdioPrincipal,"dba_cancel_job","Request cancellation of this agent's job.",List.of("jobId"),Map.of()));
-        tools.add(tool(runtime,stdioPrincipal,"dba_release_job","Release this agent's completed result.",List.of("jobId"),Map.of()));
-        if(editor){
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_editor_access","Connect this MCP session to one DBA browser workspace. Poll dba_request_status with the returned operationId until paired. Requires a live logical MCP session. Never grants SQL execution, file saving or database permissions.",List.of("requestId","purpose"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_pair_editor","Pair this logical MCP session with a user-selected DBA browser workspace using its short-lived code. Pairing grants revision-checked Script collaboration only and no database permissions.",List.of("pairingCode"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_list_editor_documents","List bounded Script document metadata and revisions in the explicitly paired browser workspace. Does not expose Table tabs or execute SQL.",List.of(),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_get_editor_document","Read one paired Script document with its exact revision for conflict-safe edits. Does not execute SQL or save a file.",List.of("documentId"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_create_editor_draft","Create an unsaved Script draft in the paired browser workspace at an expected workspace revision. Never executes SQL, saves a file or changes database permissions.",List.of("title","sql","expectedWorkspaceRevision"),Map.of("connectionId","string")));
-            tools.add(tool(runtime,stdioPrincipal,"dba_apply_editor_edit","Apply one bounded UTF-16 text-range edit to a paired Script document only when its exact revision still matches. Conflicts are rejected; edits never execute SQL or save files.",List.of("documentId","expectedRevision","start","end","text"),Map.of()));
-        }
+    static final String WRITES = "Connections are not read-only to you: SELECT, INSERT/UPDATE/DELETE, DDL and multi-statement scripts may all be submitted. "
+            + "Anything the user has not already allowed opens an approval prompt for the user and this call waits for their decision, then returns the result. "
+            + "Never assume you lack write access; submit the statement and let the user decide. If the result is denied or approval_timeout, do not resubmit; ask the user in chat.";
 
-        boolean approvals=runtime==null||runtime.approvalsEnabled();
-        if(approvals){
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_native_command","Request an exact bounded native MongoDB/Redis read or supported single-target mutation. Supply either bindingId or an explicit standalone native connection UUID/name/database, and for collection commands the exact MongoDB collection. A binding fixes the connection and database. Commands are BSON Extended JSON documents (MongoDB), Redis argument arrays, or the explicitly described managed transaction/pipeline objects; Redis keys/values can use base64 objects while control arguments stay text. Bitmap/bitfield writes address at most 64 KiB; geo searches require COUNT <= 100; PFCOUNT is a write because it can update cached cardinality. These workflows execute separately, not in pipelines/transactions. Pipelines are non-atomic: inspect all per-command receipts even after cancellation or failure. No shell syntax, JDBC translation, default target, implicit read grant, or automatic write retry. Unsupported commands fail explicitly. Returns an asynchronous operation.",List.of("requestId","purpose","command"),Map.of("collection","string","bindingId","string","connectionId","string","connectionName","string","database","string")));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_apply_migration","Submit a retained migration or rehearsal plan for asynchronous application. Execution rechecks target revision and schema fingerprint and never retries uncertain writes.",List.of("requestId","purpose","planId"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_get_connection_details","Get an allowlisted non-secret profile by bindingId, or stable connectionId plus exact connectionName. Returns a profile or an asynchronous operation.",List.of("requestId","purpose"),Map.of("bindingId","string","connectionId","string","connectionName","string")));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_connection_create","Propose a connection profile, optional application binding, and optional explicit Maven driver installation. Password and secretProperties are write-only arguments that the MCP client/task transcript may retain; prefer human entry when possible. Creation grants no access.",List.of("requestId","purpose","profile"),Map.of("binding","object","driverInstall","object")));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_connection_update","Propose an exact connection profile change. Secrets are write-only and never returned or audited.",List.of("requestId","purpose","connectionId","connectionName","profile"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_connection_delete","Request removal of application profile configuration, vault entries, pools, bindings and policies. Never drops the database or removes a container.",List.of("requestId","purpose","connectionId","connectionName"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_connection_test","Request a safe connection test by bindingId, or stable connectionId plus exact name. Test results are ephemeral.",List.of("requestId","purpose"),Map.of("bindingId","string","connectionId","string","connectionName","string")));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_binding_create","Propose associating an existing connection with an onboarded application, canonical environment, required logical role and purpose.",List.of("requestId","purpose","binding"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_binding_update","Propose environment, role, purpose, enabled, scan or idle changes. Immutable target changes require replacement.",List.of("requestId","purpose","bindingId","binding"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_binding_delete","Propose removing an application/database association without deleting the connection or database.",List.of("requestId","purpose","bindingId"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_live_sql","Submit SQL using bindingId, or standalone connectionId plus exact connectionName with optional database/schema. Returns an asynchronous operation. Unknown execution outcomes are never automatically replayed.",List.of("requestId","sql","purpose"),Map.of("bindingId","string","connectionId","string","connectionName","string","database","string","schema","string","parameters","array","autoCommit","boolean")));
-            tools.add(tool(runtime,stdioPrincipal,"dba_cancel_live_request","Compatibility alias for dba_cancel_request; use the canonical tool with operationId.",List.of("approvalId"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_live_request_status","Compatibility alias for dba_request_status; use the canonical tool with operationId.",List.of("approvalId"),Map.of()));
-        }
-            tools.add(tool(runtime,stdioPrincipal,"dba_request_status","Poll an asynchronous operation using the server-returned operationId. Queued is nonterminal; continue polling until complete, paired, failed or cancelled. A submitted operation may include a job and jobId. Do not resubmit pending work. Legacy ID aliases remain accepted.",List.of("requestId"),Map.of()));
-            tools.add(tool(runtime,stdioPrincipal,"dba_cancel_request","Cancel this agent's queued operation or request cancellation of its running job using operationId. Legacy ID aliases remain accepted.",List.of("requestId"),Map.of()));
-        if(runtime!=null&&stdioPrincipal!=null){
-            String principal=stdioPrincipal.get(),session="stdio:"+UUID.randomUUID();
-            runtime.registerMcpSession(session,principal,Long.MAX_VALUE);
-            for(GraphTool tool:tools)((AgentTool)tool).stdioSession=session;
+    private DbaMcpTools() {}
+
+    public static List<GraphTool> tools(DbaRuntime runtime, Supplier<String> stdioPrincipal) {
+        List<GraphTool> tools = new ArrayList<>();
+        tools.add(new AgentTool(runtime, stdioPrincipal, new ToolSpec("get_workspace_context",
+                "Get bounded project and repository summaries without connecting to databases.", schema(Map.of("limit", "integer", "cursor", "string"), List.of()).toString())));
+        tools.add(blocking(runtime, stdioPrincipal, "dba_list_connections",
+                "List the database connections the user registered for application repositories: repository name/path and, per connection, its name, environment (DEV/TEST/STAGE/PROD), engine (SQL dialect) and the user's notes. "
+                        + "Never returns credentials, usernames, hosts or URLs. Pass path (your working directory) to see the repository you are working in. " + WRITES,
+                props(p -> {
+                    p.putObject("path").put("type", "string").put("description", "A directory inside the repository you are working on; selects that repository.");
+                    p.putObject("repository").put("type", "string").put("description", "Repository name (from this tool).");
+                    p.putObject("environment").put("type", "string").put("enum", JSON.valueToTree(List.of("DEV", "TEST", "STAGE", "PROD")));
+                }), List.of()));
+        tools.add(blocking(runtime, stdioPrincipal, "dba_execute",
+                "Run SQL on a registered connection and return the results in this call (no job ids, polling or release). Accepts any statement or a multi-statement script. "
+                        + WRITES + " Results include per-statement rows (bounded) and update counts; errors include SQLSTATE and the database message.",
+                props(p -> {
+                    target(p);
+                    p.putObject("sql").put("type", "string").put("minLength", 1).put("description", "SQL for this connection's engine; separate multiple statements with semicolons.");
+                    p.putObject("parameters").put("type", "array").put("description", "Values for ? markers, in order.");
+                    p.putObject("database").put("type", "string").put("description", "Database/catalog when different from the connection default.");
+                    p.putObject("schema").put("type", "string").put("description", "Schema when different from the connection default.");
+                    p.putObject("autoCommit").put("type", "boolean").put("description", "Commit each statement as it runs (default: one transaction, committed at the end).");
+                    p.putObject("purpose").put("type", "string").put("description", "One line shown to the user in the approval prompt.");
+                }), List.of("connection", "sql")));
+        tools.add(blocking(runtime, stdioPrincipal, "dba_describe",
+                "Describe database structure without reading row data: no arguments beyond the connection lists schemas; schema lists its tables/views; schema + object returns columns, primary key, foreign keys and indexes. Runs without an approval prompt.",
+                props(p -> {
+                    target(p);
+                    p.putObject("database").put("type", "string");
+                    p.putObject("schema").put("type", "string");
+                    p.putObject("object").put("type", "string").put("description", "Table or view name.");
+                }), List.of("connection")));
+        tools.add(blocking(runtime, stdioPrincipal, "dba_explain",
+                "Return the estimated execution plan for one SELECT (not executed) with analysis. Uses the same permissions/approval as running the query.",
+                props(p -> {
+                    target(p);
+                    p.putObject("sql").put("type", "string").put("minLength", 1);
+                    p.putObject("parameters").put("type", "array");
+                    p.putObject("database").put("type", "string");
+                    p.putObject("schema").put("type", "string");
+                    p.putObject("purpose").put("type", "string");
+                }), List.of("connection", "sql")));
+        tools.add(blocking(runtime, stdioPrincipal, "dba_native_command",
+                "Run a MongoDB command (Extended JSON document) or a Redis command (argument array) on a registered MongoDB/Redis connection. Reads and writes are submitted for approval like SQL; the call waits and returns the result.",
+                props(p -> {
+                    target(p);
+                    p.putObject("command").put("description", "MongoDB command document or Redis argument array.");
+                    p.putObject("database").put("type", "string");
+                    p.putObject("collection").put("type", "string");
+                    p.putObject("purpose").put("type", "string");
+                }), List.of("connection", "command")));
+        tools.add(blocking(runtime, stdioPrincipal, "dba_test_connection",
+                "Test a registered connection using exactly the path dba_execute uses; returns ok with product/version and the selected database/schema, or the database's error with guidance.",
+                props(p -> { target(p); p.putObject("database").put("type", "string"); p.putObject("schema").put("type", "string"); }), List.of("connection")));
+        tools.add(new RecentFailuresTool());
+        if (runtime != null && stdioPrincipal != null) {
+            String principal = stdioPrincipal.get(), session = "stdio:" + UUID.randomUUID();
+            runtime.registerMcpSession(session, principal, Long.MAX_VALUE);
+            for (GraphTool tool : tools) if (tool instanceof AgentTool agent) agent.stdioSession = session;
         }
         return List.copyOf(tools);
     }
-    private static GraphTool tool(DbaRuntime runtime,Supplier<String> stdio,String name,String description,List<String> required,Map<String,String> optional){
-        var schema=JSON.createObjectNode().put("type","object").put("additionalProperties",false);var properties=schema.putObject("properties");
-        for(String key:required)properties.putObject(key).put("type",Set.of("profile","binding").contains(key)?"object":Set.of("start","end","expectedWorkspaceRevision").contains(key)?"integer":"string");optional.forEach((key,type)->properties.putObject(key).put("type",type));schema.set("required",JSON.valueToTree(required));
-        if(required.contains("connectionName")){properties.putObject("connectionId").put("type","string").put("description","Stable connection UUID; must match connectionName.");properties.withObject("connectionName").put("description","Exact saved connection name; no browser/default connection is inferred.");}
-        if(Set.of("dba_get_metadata","dba_get_object_ddl","dba_execute_read_query","dba_explain_query","dba_analyze_query_plan").contains(name)){
-            properties.putObject("bindingId").put("type","string").put("description","Project-bound target; do not combine with connectionId, connectionName, database or schema.");
-            var readRequired=schema.putArray("required");for(String key:required)if(!key.equals("connectionName")&&!key.equals("schema"))readRequired.add(key);
-            var targetChoices=schema.putArray("oneOf");var bound=targetChoices.addObject();bound.putArray("required").add("bindingId");var excluded=bound.putObject("not").putArray("anyOf");for(String key:List.of("connectionId","connectionName","database","schema"))excluded.addObject().putArray("required").add(key);
-            var standalone=targetChoices.addObject();standalone.putArray("required").add("connectionName");standalone.putObject("not").putArray("required").add("bindingId");
-            properties.putObject("database").put("type","string").put("description","Explicit standalone database. Reusable access requires connectionId and exact connectionName.");
-            if(!properties.has("schema"))properties.putObject("schema").put("type","string").put("description","Exact schema boundary for reusable permissions.");
-        }
-        if(name.equals("dba_request_live_sql")){
-            properties.withObject("bindingId").put("description","Project-bound target. Do not combine with connectionId/connectionName.");
-            properties.withObject("connectionId").put("description","Standalone saved connection UUID; requires its exact connectionName. No project binding is needed.");
-            properties.withObject("connectionName").put("description","Exact saved name matching connectionId; no browser-selected connection is inferred.");
-            var choices=schema.putArray("oneOf");var bound=choices.addObject();bound.putArray("required").add("bindingId");var excluded=bound.putObject("not").putArray("anyOf");excluded.addObject().putArray("required").add("connectionId");excluded.addObject().putArray("required").add("connectionName");
-            var standalone=choices.addObject();standalone.putArray("required").add("connectionId").add("connectionName");standalone.putObject("not").putArray("required").add("bindingId");
-        }
-        DbaInputSchemas.enrich(name,schema);
-        if (name.startsWith("dba_request_") && !Set.of("dba_request_status","dba_request_editor_access").contains(name) || Set.of("dba_get_metadata","dba_get_object_ddl","dba_explain_query","dba_analyze_query_plan","dba_execute_read_query","dba_get_connection_details").contains(name))
-            description+=" If operationId is returned, poll dba_request_status with that ID until terminal. A queued operation needs no agent-side intervention; do not resubmit it.";
-        return new AgentTool(runtime,stdio,new ToolSpec(name,description,schema.toString()));
+
+    /** Schema-only inventory for documentation. Never starts a runtime or opens a connection. */
+    static List<GraphTool> definitions() { return tools(null, null); }
+
+    private static void target(ObjectNode p) {
+        p.putObject("connection").put("type", "string").put("minLength", 1).put("description", "Connection name exactly as listed by dba_list_connections.");
+        p.putObject("repository").put("type", "string").put("description", "Repository name; needed only when the connection name exists in several repositories.");
+        p.putObject("path").put("type", "string").put("description", "Optional directory inside your repository, used to pick the repository when names repeat.");
     }
+
+    private static ObjectNode props(java.util.function.Consumer<ObjectNode> fill) { ObjectNode p = JSON.createObjectNode(); fill.accept(p); return p; }
+
+    private static ObjectNode schema(Map<String, String> optional, List<String> required) {
+        ObjectNode schema = JSON.createObjectNode().put("type", "object").put("additionalProperties", false);
+        ObjectNode properties = schema.putObject("properties");
+        optional.forEach((k, t) -> properties.putObject(k).put("type", t));
+        schema.set("required", JSON.valueToTree(required));
+        return schema;
+    }
+
+    private static GraphTool blocking(DbaRuntime runtime, Supplier<String> stdio, String name, String description, ObjectNode properties, List<String> required) {
+        ObjectNode schema = JSON.createObjectNode().put("type", "object").put("additionalProperties", false);
+        schema.set("properties", properties);
+        schema.set("required", JSON.valueToTree(required));
+        return new AgentTool(runtime, stdio, new ToolSpec(name, description, schema.toString()), true);
+    }
+
     static final class AgentTool implements GraphTool {
-        private final DbaRuntime runtime;private final Supplier<String> stdio;private final ToolSpec spec;
+        private final DbaRuntime runtime; private final Supplier<String> stdio; private final ToolSpec spec; private final boolean blocking;
         private String stdioSession;
-        void endSession(){if(runtime!=null&&stdioSession!=null)runtime.endMcpSession(stdioSession);}
-        AgentTool(DbaRuntime runtime,Supplier<String> stdio,ToolSpec spec){this.runtime=runtime;this.stdio=stdio;this.spec=spec;}
-        public ToolSpec spec(){return spec;}
-        public ToolResponse call(JsonNode args){return execute(null,args);}
-        ToolResponse execute(String transportPrincipal,JsonNode args){return execute(transportPrincipal,null,args);}
-        ToolResponse execute(String transportPrincipal,String transportSession,JsonNode args){try{String principal=stdio!=null?stdio.get():transportPrincipal;String session=stdio!=null?stdioSession:transportSession;JsonNode result=runtime.agentToolCall(principal,session==null||session.isBlank()?null:session,spec.name(),args);boolean error=Set.of("failed","cancelled").contains(result.path("state").asText());return new ToolResponse(result.toString(),error);}catch(IllegalStateException e){if(e.getMessage()!=null&&e.getMessage().startsWith("approval_unavailable:"))return ToolResponse.fail("{\"error\":{\"code\":\"approval_unavailable\",\"message\":\"No interactive approval channel is available\"}}");return ToolResponse.fail("DBA operation unavailable");}catch(SecurityException e){return ToolResponse.fail("DBA access denied; authenticate and check current access");}catch(IllegalArgumentException e){String message=e.getMessage();return ToolResponse.fail(message!=null&&message.startsWith("Approval queue is full")?"Operation queue is full; wait for existing operations":message);}catch(Exception e){return ToolResponse.fail("DBA operation failed");}}
+        AgentTool(DbaRuntime runtime, Supplier<String> stdio, ToolSpec spec) { this(runtime, stdio, spec, false); }
+        AgentTool(DbaRuntime runtime, Supplier<String> stdio, ToolSpec spec, boolean blocking) { this.runtime = runtime; this.stdio = stdio; this.spec = spec; this.blocking = blocking; }
+        void endSession() { if (runtime != null && stdioSession != null) runtime.endMcpSession(stdioSession); }
+        public ToolSpec spec() { return spec; }
+        public ToolResponse call(JsonNode args) { return execute(null, null, args, null); }
+        ToolResponse execute(String transportPrincipal, JsonNode args) { return execute(transportPrincipal, null, args, null); }
+        ToolResponse execute(String transportPrincipal, String transportSession, JsonNode args) { return execute(transportPrincipal, transportSession, args, null); }
+        ToolResponse execute(String transportPrincipal, String transportSession, JsonNode args, BiConsumer<String, Long> progress) {
+            if (runtime == null) return ToolResponse.fail("{\"error\":{\"code\":\"dba_disabled\",\"message\":\"Database tools are not enabled on this server\"}}");
+            try {
+                String principal = stdio != null ? stdio.get() : transportPrincipal;
+                String session = stdio != null ? stdioSession : transportSession;
+                session = session == null || session.isBlank() ? null : session;
+                if (!blocking) {
+                    JsonNode result = runtime.agentToolCall(principal, session, spec.name(), args);
+                    return new ToolResponse(result.toString(), Set.of("failed", "cancelled").contains(result.path("state").asText()));
+                }
+                JsonNode result = runtime.agentBlockingCall(principal, session, spec.name(), args == null ? JSON.createObjectNode() : args, progress);
+                return new ToolResponse(result.toString(), false);
+            } catch (IllegalStateException e) {
+                if (e.getMessage() != null && e.getMessage().startsWith("approval_unavailable:"))
+                    return error("approval_unavailable", "No approval prompt is available: open the code-graph /dba page (or enable desktop approvals) so the user can review requests.");
+                return error("unavailable", e.getMessage() == null ? "Database tools are unavailable" : e.getMessage());
+            } catch (SecurityException e) {
+                return error("access_denied", e.getMessage() == null ? "Access denied" : e.getMessage());
+            } catch (IllegalArgumentException e) {
+                return error("invalid_request", e.getMessage() == null ? "Invalid request" : e.getMessage());
+            } catch (Exception e) {
+                return error("failed", "Database operation failed: " + e.getClass().getSimpleName());
+            }
+        }
+        private static ToolResponse error(String code, String message) {
+            ObjectNode out = JSON.createObjectNode().put("status", "error");
+            out.putObject("error").put("code", code).put("message", message);
+            return new ToolResponse(out.toString(), true);
+        }
+    }
+
+    /** Recent failed tool calls with hints, read from the MCP activity log. */
+    static final class RecentFailuresTool implements GraphTool {
+        private final ToolSpec spec = new ToolSpec("dba_recent_failures",
+                "List recent failed code-graph tool calls (database and graph) with their error, hint and how often each happened. Use it when you are stuck or a call keeps failing.",
+                schema(Map.of("hours", "integer", "tool", "string", "limit", "integer"), List.of()).toString());
+        public ToolSpec spec() { return spec; }
+        public ToolResponse call(JsonNode args) {
+            var recorder = CodeGraphMcpServer.recorder();
+            if (recorder == null || recorder.log() == null) return ToolResponse.ok("{\"failures\":[],\"message\":\"The activity log is not enabled\"}");
+            try {
+                int hours = Math.max(1, Math.min(24 * 30, args == null ? 24 : args.path("hours").asInt(24)));
+                int limit = Math.max(1, Math.min(50, args == null ? 20 : args.path("limit").asInt(20)));
+                Map<String, String> filter = new HashMap<>();
+                filter.put("since", String.valueOf(System.currentTimeMillis() - hours * 3_600_000L));
+                filter.put("limit", String.valueOf(limit));
+                if (args != null && !args.path("tool").asText("").isBlank()) filter.put("tool", args.path("tool").asText());
+                JsonNode groups = recorder.log().failureGroups(filter);
+                ObjectNode out = JSON.createObjectNode().put("hours", hours);
+                ArrayNode failures = out.putArray("failures");
+                for (JsonNode g : groups.path("groups")) {
+                    ObjectNode f = failures.addObject();
+                    for (String key : List.of("tool", "count", "firstSeen", "lastSeen")) if (g.has(key)) f.set(key, g.get(key));
+                    JsonNode sample = g.path("sample");
+                    for (String key : List.of("errorCode", "errorMessage", "hint", "repositoryName")) if (sample.hasNonNull(key)) f.set(key, sample.get(key));
+                }
+                return ToolResponse.ok(out.toString());
+            } catch (Exception e) {
+                return ToolResponse.fail("Activity log query failed: " + e.getMessage());
+            }
+        }
     }
 }

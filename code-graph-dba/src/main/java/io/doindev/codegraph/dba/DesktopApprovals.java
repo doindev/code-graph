@@ -77,18 +77,30 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                 JPanel body=new JPanel(new BorderLayout(0,14));body.setBackground(new Color(32,39,53));body.setBorder(new EmptyBorder(14,20,16,20));ApprovalTitleBar.install(card,body);
                 JPanel heading=new JPanel(new BorderLayout(10,0));heading.setOpaque(false);
                 JLabel icon=new JLabel("◇");icon.setForeground(new Color(99,179,237));icon.setFont(icon.getFont().deriveFont(34f));icon.getAccessibleContext().setAccessibleName("Code Graph application");heading.add(icon,BorderLayout.WEST);
-                JLabel title=new JLabel("Code Graph · Approval required");title.setForeground(Color.WHITE);title.setFont(title.getFont().deriveFont(Font.BOLD,21f));heading.add(title);
+                boolean editor=r.path("type").asText().equals("editor_pairing"),summary=!editor&&!ApprovalPresentation.complex(r)&&r.has("sql");
+                JLabel title=new JLabel(summary?"Approve this database request?":"Code Graph · Approval required");title.setForeground(Color.WHITE);title.setFont(title.getFont().deriveFont(Font.BOLD,21f));heading.add(title);
                 body.add(heading,BorderLayout.NORTH);
                 ApprovalDetailsView details=new ApprovalDetailsView(ApprovalPresentation.html(r));details.installShortcuts(card.getRootPane());
-                body.add(details,BorderLayout.CENTER);
+                if(summary){
+                    // Connection, database, schema and SQL up front; everything else on request.
+                    JPanel center=new JPanel(new BorderLayout(0,8));center.setOpaque(false);
+                    center.add(new ApprovalSummaryView(r),BorderLayout.NORTH);
+                    JToggleButton more=new JToggleButton("Show details ▸");more.setName("approval-show-details");more.setHorizontalAlignment(SwingConstants.LEFT);
+                    details.setVisible(false);
+                    more.addActionListener(e->{details.setVisible(more.isSelected());more.setText(more.isSelected()?"Hide details ▾":"Show details ▸");
+                        if(more.isSelected()&&card.getHeight()<620)card.setSize(card.getWidth(),Math.min(card.getGraphicsConfiguration().getBounds().height-80,760));card.revalidate();});
+                    JPanel detailsPanel=new JPanel(new BorderLayout(0,6));detailsPanel.setOpaque(false);
+                    JPanel toggleRow=new JPanel(new FlowLayout(FlowLayout.LEFT,0,0));toggleRow.setOpaque(false);toggleRow.add(more);
+                    detailsPanel.add(toggleRow,BorderLayout.NORTH);detailsPanel.add(details,BorderLayout.CENTER);
+                    center.add(detailsPanel,BorderLayout.CENTER);body.add(center,BorderLayout.CENTER);
+                }else body.add(details,BorderLayout.CENTER);
                 JPanel footer=new JPanel();footer.setOpaque(false);footer.setLayout(new BoxLayout(footer,BoxLayout.Y_AXIS));
                 boolean mutation=r.path("mutation").asBoolean(!r.path("eligiblePersistentRead").asBoolean());
-                boolean editor=r.path("type").asText().equals("editor_pairing");
                 JLabel risk=new JLabel(editor?"Script collaboration only · No SQL execution or file saving":mutation?"This action can change database or application configuration.":"Read-only access requested.");
-                risk.setForeground(mutation?new Color(255,183,104):new Color(154,213,187));footer.add(risk);
-                JLabel confirmation=new JLabel(editor?"Choose a browser workspace. Database permissions remain unchanged.":"Choosing Allow confirms the exact request, target, and displayed risks.");confirmation.setForeground(Color.WHITE);footer.add(confirmation);
+                risk.setForeground(mutation?new Color(255,183,104):new Color(154,213,187));if(!summary)footer.add(risk);
+                JLabel confirmation=new JLabel(editor?"Choose a browser workspace. Database permissions remain unchanged.":"Choosing Allow confirms the exact request, target, and displayed risks.");confirmation.setForeground(Color.WHITE);if(!summary)footer.add(confirmation);
                 if(r.has("readGrantError")){JLabel error=new JLabel(r.path("readGrantError").asText());error.setForeground(new Color(255,183,104));footer.add(error);}JLabel countdown=new JLabel();countdown.setForeground(new Color(185,198,216));footer.add(countdown);
-                JLabel limitation=new JLabel("Application consent · No operating-system administrator privileges");limitation.setForeground(new Color(185,198,216));footer.add(limitation);
+                JLabel limitation=new JLabel("Application consent · No operating-system administrator privileges");limitation.setForeground(new Color(185,198,216));if(!summary)footer.add(limitation);
                 JPanel actions=new JPanel(new FlowLayout(FlowLayout.RIGHT));actions.setOpaque(false);
                 JButton deny=new JButton("Deny");deny.addActionListener(e->resolve("reject",false));actions.add(deny);
                 if(editor){
@@ -105,10 +117,16 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                         JMenuItem custom=new JMenuItem("Custom selection…");custom.addActionListener(e->detailed.run());scopes.add(custom);
                         read.addActionListener(e->scopes.show(read,0,read.getHeight()));actions.add(read);
                     }
+                    // Always allow (this session / until revoked) are first-class buttons; similar-statement rules stay in the menu.
+                    for(JsonNode choice:r.path("approvalChoices"))if(java.util.Set.of("session_exact","always_exact").contains(choice.path("action").asText())){
+                        JButton b=new JButton(choice.path("label").asText());b.setEnabled(choice.path("enabled").asBoolean());b.setToolTipText(choice.path("reason").asText());
+                        b.getAccessibleContext().setAccessibleDescription(choice.path("reason").asText());String action=choice.path("action").asText();b.addActionListener(e->resolve(action,true));actions.add(b);
+                    }
                     if(r.path("approvalChoices").isArray()){
                         JButton arrow=new JButton("▾");arrow.setToolTipText("Reusable approval choices");arrow.getAccessibleContext().setAccessibleName("Reusable approval choices");
                         JPopupMenu menu=new JPopupMenu();menu.setBackground(new Color(32,39,53));menu.setForeground(Color.WHITE);
                         for(JsonNode choice:r.path("approvalChoices")){
+                            if(java.util.Set.of("session_exact","always_exact","approve_once").contains(choice.path("action").asText()))continue;
                             JMenuItem item=new JMenuItem(choice.path("label").asText());item.setBackground(new Color(32,39,53));item.setForeground(Color.WHITE);
                             item.setEnabled(choice.path("enabled").asBoolean());item.setToolTipText(choice.path("reason").asText()+" · "+choice.path("lifetime").asText());
                             item.getAccessibleContext().setAccessibleDescription(item.getToolTipText());item.addActionListener(e->resolve(choice.path("action").asText(),true));menu.add(item);
@@ -138,7 +156,7 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
                     public void windowLostFocus(WindowEvent e){if(e.getWindow()==card&&backdrop!=null){releaseInitialRaise();backdrop.setVisible(false);}}
                     public void windowGainedFocus(WindowEvent e){JDialog current=card;JFrame shade=backdrop;if(e.getWindow()==current&&current!=null&&shade!=null&&!resolving){shade.setVisible(true);if(card==current&&current.isDisplayable())current.toFront();}}
                 });
-                int width=Math.min(820,Math.max(320,bounds.width-64)),height=Math.min(680,Math.max(240,bounds.height-80));
+                int width=Math.min(820,Math.max(320,bounds.width-64)),height=Math.min(summary?Math.max(420,body.getPreferredSize().height+40):680,Math.max(240,bounds.height-80));
                 card.setSize(width,height);card.setMinimumSize(new Dimension(Math.min(440,width),Math.min(300,height)));
                 card.setLocation(bounds.x+(bounds.width-width)/2,bounds.y+(bounds.height-height)/2);
                 long expires=r.path("expiresAt").asLong();

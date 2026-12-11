@@ -159,7 +159,7 @@ final class QueryJobs implements AutoCloseable {
             if(c!=null&&!autoCommit&&!committing)try{c.rollback();}catch(SQLException rollback){job.outcome="unknown";}
             job.state="cancelled";job.error=e.getMessage()+" "+(autoCommit?"Earlier statements may already have committed.":"Rollback requested; nontransactional operations or vendor auto-committing DDL may already have taken effect.");
         }catch(Exception e){
-            job.exception=exceptionInfo(e);job.result=null;job.bytes=0;
+            job.exception=failure(job.connection,e);job.result=null;job.bytes=0;
             job.outcome=!executed?"not_started":autoCommit?"partial_or_unknown":committing?"unknown":"rollback_requested";
             if(c!=null&&!autoCommit&&!committing)try{c.rollback();}catch(SQLException rollback){job.outcome="unknown";}
             job.state=job.cancelled&&!committing?"cancelled":"failed";
@@ -192,9 +192,9 @@ final class QueryJobs implements AutoCloseable {
                 job.bytes=serialized.length;job.result=result;job.state="complete";
             }finally{c.rollback();}
         }catch(Exception e){job.result=null;job.bytes=0;job.state=job.cancelled?"cancelled":"failed";
-            job.exception=exceptionInfo(e);
-            // SQLException messages can contain passwords, SQL literals and driver URLs.
-            job.error=job.cancelled?"Cancelled or timed out":task instanceof CatalogTask?connections.humanError(job.connection,e): e instanceof IllegalArgumentException?e.getMessage():"Database operation failed; verify connection, permissions, and driver settings";
+            // SQLException messages can contain passwords and driver URLs: FailureDetails redacts vault values and URL credentials.
+            job.exception=failure(job.connection,e);
+            job.error=job.cancelled?"Cancelled or timed out":e instanceof IllegalArgumentException?e.getMessage():job.exception.path("summary").asText();
         }finally{deadline.cancel(false);job.statement=null;if(grids!=null)grids.finished(job);job.finished=System.currentTimeMillis();}
     }
     synchronized ObjectNode local(String owner,LocalTask task,Runnable cleanup){
@@ -261,7 +261,7 @@ final class QueryJobs implements AutoCloseable {
         return local(owner,connection,task,cleanup,timeoutSeconds,"");
     }
     private synchronized ObjectNode local(String owner,String connection,LocalTask task,Runnable cleanup,int timeoutSeconds,String operation){
-        long reservation=!connection.isEmpty()&&DatabaseTransport.of(connections.profile(connection))!=DatabaseTransport.JDBC?64L<<20:JOB_RESERVATION;
+        long reservation=!connection.isEmpty()&&DatabaseTransport.of(connections.profile(connection))!=DatabaseTransport.JDBC?64L<<20:owner.startsWith("agent:")?AGENT_RESERVATION:JOB_RESERVATION;
         if(operation.equals("catalog"))reservation=Math.max(reservation,Math.multiplyExact(2L,compareMetadataBytes));
         reap();if(jobs.size()>=32||reservedBytes()+reservation>config.memoryBytes()){cleanup.run();throw new IllegalArgumentException("DBA allowance full; release completed jobs (native operations reserve 64 MiB including temporary decoding)");}
         Job job=new Job(owner,connection);job.operation=operation;job.overallTimeoutSeconds=timeoutSeconds;job.reservation=reservation;jobs.put(job.id,job);
@@ -272,7 +272,7 @@ final class QueryJobs implements AutoCloseable {
             try{if(job.cancelled||!alive.test(owner))throw new CancellationException();JsonNode result=task.run(job);
                 if((job.cancelled||!alive.test(owner))&&!"commit_acknowledged".equals(job.outcome))throw new CancellationException();byte[] bytes=Profiles.JSON.writeValueAsBytes(result);
                 if(bytes.length>job.byteLimit)throw new IllegalArgumentException("Setup result too large");job.bytes=bytes.length;job.result=result;job.state="complete";
-            }catch(Exception e){job.state=job.cancelled?"cancelled":"failed";job.error=operation.isEmpty()?(job.cancelled?"Cancelled or deadline exceeded; a driver may take time to stop":e instanceof IllegalArgumentException?e.getMessage():"Connection setup failed; check driver, network, credentials and vault availability"):comparisonError(job,e);job.exception=exceptionInfo(e);}
+            }catch(Exception e){job.state=job.cancelled?"cancelled":"failed";ObjectNode described=failure(connection,e);job.error=operation.isEmpty()?(job.cancelled?"Cancelled or deadline exceeded; a driver may take time to stop":e instanceof IllegalArgumentException?e.getMessage():described.path("summary").asText()):comparisonError(job,e);job.exception=described;}
             finally{if(deadline!=null)deadline.cancel(false);if(!operation.isEmpty())job.stopActiveBudget();job.thread=null;Thread.interrupted();try{cleanup.run();}finally{job.reservation=JOB_RESERVATION;job.finished=System.currentTimeMillis();}}
         },()->{try{cleanup.run();}finally{job.state="cancelled";job.reservation=JOB_RESERVATION;job.finished=System.currentTimeMillis();}}));}catch(RejectedExecutionException e){jobs.remove(job.id);cleanup.run();throw new IllegalArgumentException("DBA queue full");}return job.json();
     }
@@ -322,17 +322,22 @@ final class QueryJobs implements AutoCloseable {
                 if(request.has("readPermissionProof")){verifyReadReferences(c,request,job);if(scoped.path("vendor").asText().equals("postgresql"))try(Statement safePath=c.createStatement()){safePath.execute("SET LOCAL search_path = pg_catalog");}}else if(request.has("reusableScope"))verifyReusableReferences(c,request,job);
                 validate.run();if(job.cancelled||!alive.test(job.owner))throw new CancellationException();
                 ObjectNode result=Profiles.JSON.createObjectNode();ArrayNode results=result.putArray("results");long affected=0;int remaining=job.rowLimit;
-                try(PreparedStatement statement=c.prepareStatement(request.path("readExecutionSql").asText(request.path("sql").asText()))){
+                JsonNode parameters=request.path("parameters");List<SqlScript.Unit> units=agentUnits(job,c,request,parameters.size());result.put("statementCount",units.size());int parameterOffset=0,count=0;
+                for(SqlScript.Unit unit:units){
+                try(PreparedStatement statement=c.prepareStatement(unit.sql())){
                     job.statement=statement;statement.setQueryTimeout(config.timeoutSeconds());statement.setFetchSize(64);statement.setMaxRows(job.rowLimit+1);
-                    JsonNode parameters=request.path("parameters");for(int i=0;i<parameters.size();i++)statement.setObject(i+1,Profiles.JSON.convertValue(parameters.get(i),Object.class));
-                    attempted=true;boolean hasRows=statement.execute();int count=0;
+                    for(int i=0;i<unit.parameters();i++)statement.setObject(i+1,Profiles.JSON.convertValue(parameters.get(parameterOffset+i),Object.class));
+                    attempted=true;boolean hasRows;
+                    try{hasRows=statement.execute();}catch(SQLException failed){if(units.size()==1)throw failed;throw new SQLException("Statement "+unit.index()+" of "+units.size()+" failed: "+failed.getMessage()+(unit.index()>1&&c.getAutoCommit()?" (earlier statements were committed)":" (earlier statements are rolled back unless they committed implicitly, e.g. DDL)"),failed.getSQLState(),failed.getErrorCode(),failed);}
                     while(true){
                         if(job.cancelled||!alive.test(job.owner))throw new CancellationException();if(++count>64)throw new IllegalArgumentException("Too many statement results");
-                        if(hasRows){try(ResultSet rs=statement.getResultSet()){ObjectNode data=rows(rs,remaining,Math.max(8192,job.byteLimit/2));remaining=Math.max(0,remaining-data.path("rows").size());if(request.has("readCatalog")&&readPermissions!=null)readPermissions.filterMetadata(principal,request.path("readSession").asText(),request.path("reusableScope"),request.path("readCatalog"),request.path("readPermissionProof"),data);validate.run();results.add(data);}}
-                        else{long n=statement.getLargeUpdateCount();if(n==-1)break;affected+=n;results.addObject().put("affectedRows",n);}
+                        if(hasRows){try(ResultSet rs=statement.getResultSet()){ObjectNode data=rows(rs,remaining,Math.max(8192,job.byteLimit/2));if(units.size()>1)data.put("statementIndex",unit.index());remaining=Math.max(0,remaining-data.path("rows").size());if(request.has("readCatalog")&&readPermissions!=null)readPermissions.filterMetadata(principal,request.path("readSession").asText(),request.path("reusableScope"),request.path("readCatalog"),request.path("readPermissionProof"),data);validate.run();results.add(data);}}
+                        else{long n=statement.getLargeUpdateCount();if(n==-1)break;affected+=n;ObjectNode entry=results.addObject().put("affectedRows",n);if(units.size()>1)entry.put("statementIndex",unit.index());}
                         if(result.toString().length()*2L>job.byteLimit-16384)throw new IllegalArgumentException("Approved query result exceeds the agent result allowance");
                         hasRows=statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
                     }
+                }
+                parameterOffset+=unit.parameters();
                 }
                 validate.run();if(job.cancelled||!alive.test(job.owner))throw new CancellationException();committing=true;if(transactions&&!autoCommit)c.commit();
                 job.outcome=autoCommit?"auto_commit_completed":"commit_acknowledged";return result.put("affectedRows",affected).put("outcome",job.outcome);
@@ -453,7 +458,10 @@ final class QueryJobs implements AutoCloseable {
         if(!scope.path("schema").asText().equals(Objects.toString(schema,"")))throw new SecurityException("Effective schema differs from permission scope");
     }
 
-    static ObjectNode exceptionInfo(Throwable error){if(error instanceof DriverDiagnostics.Failure failure)return failure.diagnostic.deepCopy();ObjectNode out=Profiles.JSON.createObjectNode().put("type",error.getClass().getName()).put("details","Raw driver exception text is withheld because it may contain credentials or connection parameters.");ArrayNode chain=out.putArray("causes");for(int i=0;error!=null&&i<6;i++,error=error.getCause()){ObjectNode n=chain.addObject().put("type",error.getClass().getName());if(error instanceof SQLException sql){String state=sql.getSQLState();if(state!=null&&state.matches("[A-Za-z0-9]{5}"))n.put("sqlState",state);n.put("vendorCode",sql.getErrorCode());}}return out;}
+    /** Pattern-redacted failure description for callers without a connection context. */
+    static ObjectNode exceptionInfo(Throwable error){return FailureDetails.describe(error,null);}
+    /** Failure description with this connection's vault secrets redacted from driver text. */
+    ObjectNode failure(String connection,Throwable error){return FailureDetails.describe(error,text->connections.redact(connection,text));}
     private static String validateSql(String owner,String sql){return owner.startsWith("agent:")?SqlReadGuard.validate(sql):SqlReadGuard.validateBrowser(sql);}
     ObjectNode query(String owner,String id,String sql,JsonNode parameters){
         if(!owner.startsWith("agent:"))return humanQuery(owner,id,sql,parameters,false);
@@ -474,7 +482,7 @@ final class QueryJobs implements AutoCloseable {
     }
     ObjectNode humanQuery(String owner,String id,String sql,JsonNode parameters,boolean autoCommit,JsonNode rowLimit,boolean serverOutput){
         if(owner.startsWith("agent:"))throw new SecurityException("Human SQL is not available to agents");
-        if(sql==null||sql.isBlank()||sql.length()>16384)throw new IllegalArgumentException("SQL must contain 1..16384 characters");
+        DbaLimits.sql(sql);
         NativeParameters.shape(parameters);JsonNode values=parameters.deepCopy();int requested=browserRowLimit(rowLimit);
         return submit(owner,id,(job,c)->{
             job.rowLimit=Math.min(requested,config.uiRows());
@@ -522,7 +530,7 @@ final class QueryJobs implements AutoCloseable {
         ObjectNode request=Profiles.JSON.createObjectNode().put("database",source?selection.path("parent").path("database").asText():database);
         return catalogRead(owner,id,request,(job,c)->{
             if(source&&!database.isEmpty()&&selection.path("parent").path("database").asText().isEmpty()&&!database.equals(c.getCatalog()))throw new IllegalArgumentException("Use sources from the same database; the selected source belongs to the connection's current database");
-            return source?QueryBuilder.source(job,c,selection,config.timeoutSeconds()):QueryBuilder.analyze(job,c,Profiles.text(input,"sql",16384),config.timeoutSeconds());
+            return source?QueryBuilder.source(job,c,selection,config.timeoutSeconds()):QueryBuilder.analyze(job,c,DbaLimits.sql(input,"sql"),config.timeoutSeconds());
         });
     }
     ObjectNode functions(String owner,String id,JsonNode request){
@@ -899,6 +907,78 @@ final class QueryJobs implements AutoCloseable {
                 try{return crossCatalogResult(catalogTask.run(job,target));}finally{target.rollback();}
             }
         });
+    }
+    static final long AGENT_RESERVATION=2L<<20;
+    /** Splits approved agent SQL like the editor does, so every engine runs scripts statement by statement. */
+    private static List<SqlScript.Unit> agentUnits(Job job,Connection c,JsonNode request,int parameterCount)throws Exception{
+        String sql=request.path("readExecutionSql").asText(request.path("sql").asText());
+        List<SqlScript.Unit> single=List.of(new SqlScript.Unit(1,sql,parameterCount));
+        if(request.has("readExecutionSql"))return single;
+        try{
+            String engine=ExplainPlans.engine(c.getMetaData());
+            List<SqlScript.Unit> units=MysqlDialect.supports(engine)?MysqlScript.extract(sql,DbaLimits.maxSqlBytes(),MysqlScript.Mode.parse(MysqlDialect.mode(job,c))):SqlScript.extract(sql,engine);
+            if(units.isEmpty()||units.stream().mapToInt(SqlScript.Unit::parameters).sum()!=parameterCount)return single;
+            return units;
+        }catch(IllegalArgumentException unsplittable){return single;}
+    }
+    /** Runs a task on the same open path agents use for SQL: pool, catalog switch, default schema. */
+    ObjectNode targeted(String owner,String id,String database,String schema,Task task){
+        return local(owner,id,job->{
+            try(Connections.Target target=connections.target(id,database==null?"":database)){
+                Connection c=target.connection();if(!c.getAutoCommit())c.rollback();
+                if(schema!=null&&!schema.isBlank())Connections.selectSchema(c,schema);
+                try{c.setReadOnly(true);}catch(SQLException unsupported){/* metadata reads only */}
+                try{return task.run(job,c);}finally{try{if(!c.getAutoCommit())c.rollback();}catch(SQLException ignored){}try{c.setReadOnly(false);}catch(SQLException ignored){}}
+            }
+        },()->{});
+    }
+    /** Agent dba_test_connection: validity, product and the catalog/schema actually selected. */
+    ObjectNode testTarget(String owner,String id,String database,String schema){
+        return targeted(owner,id,database,schema,(job,c)->{
+            if(!c.isValid(Math.max(1,Math.min(15,job.remainingSeconds()))))throw new SQLException("Connection is not valid");
+            DatabaseMetaData m=c.getMetaData();ObjectNode out=Profiles.JSON.createObjectNode().put("ok",true)
+                .put("product",m.getDatabaseProductName()).put("version",m.getDatabaseProductVersion());
+            try{String catalog=c.getCatalog();if(catalog!=null)out.put("database",catalog);}catch(SQLException ignored){}
+            try{String current=c.getSchema();if(current!=null)out.put("schema",current);}catch(SQLException|AbstractMethodError ignored){}
+            return out;
+        });
+    }
+    /** Agent dba_describe: schemas, then tables/views, then columns, keys and indexes of one object. */
+    ObjectNode describe(String owner,String id,String database,String schema,String object){
+        if(schema!=null&&schema.length()>128||object!=null&&object.length()>128||database!=null&&database.length()>128)throw new IllegalArgumentException("Identifier too long (maximum 128 characters)");
+        return targeted(owner,id,database,null,(job,c)->{
+            DatabaseMetaData m=c.getMetaData();String catalog=database!=null&&!database.isBlank()?database:c.getCatalog();int limit=Math.max(50,Math.min(1000,job.rowLimit*5)),bytes=job.byteLimit/4;
+            ObjectNode out=Profiles.JSON.createObjectNode();
+            if(schema==null||schema.isBlank()){
+                out.put("level","schemas");try(ResultSet rs=m.getSchemas()){out.set("schemas",rows(rs,limit,bytes));}
+                if(out.path("schemas").path("rowCount").asInt()==0)try(ResultSet rs=m.getCatalogs()){out.set("catalogs",rows(rs,limit,bytes));}
+                return out;
+            }
+            String s=storedCase(m,c,catalog,schema,null);
+            if(object==null||object.isBlank()){
+                out.put("level","objects").put("schema",s);
+                try(ResultSet rs=m.getTables(catalog,literal(m,s),"%",null)){out.set("objects",rows(rs,limit,bytes));}
+                return out;
+            }
+            String o=storedCase(m,c,catalog,s,object);
+            out.put("level","object").put("schema",s).put("object",o);
+            try(ResultSet rs=m.getTables(catalog,literal(m,s),literal(m,o),null)){out.set("object",rows(rs,5,bytes));}
+            try(ResultSet rs=m.getColumns(catalog,literal(m,s),literal(m,o),"%")){out.set("columns",rows(rs,limit,bytes));}
+            try(ResultSet rs=m.getPrimaryKeys(catalog,s,o)){out.set("primaryKey",rows(rs,64,bytes));}catch(SQLException|UnsupportedOperationException ignored){}
+            try(ResultSet rs=m.getImportedKeys(catalog,s,o)){out.set("foreignKeys",rows(rs,256,bytes));}catch(SQLException|UnsupportedOperationException ignored){}
+            try(ResultSet rs=m.getIndexInfo(catalog,s,o,false,true)){out.set("indexes",rows(rs,256,bytes));}catch(SQLException|UnsupportedOperationException ignored){}
+            if(out.path("columns").path("rowCount").asInt()==0)out.put("message","No columns found for "+s+"."+o+"; check the name with dba_describe on the schema");
+            return out;
+        });
+    }
+    /** Identifiers as the database stores them: exact match first, then the database's default case. */
+    private static String storedCase(DatabaseMetaData m,Connection c,String catalog,String schema,String object)throws SQLException{
+        String name=object==null?schema:object;
+        for(String candidate:new LinkedHashSet<>(List.of(name,name.toUpperCase(Locale.ROOT),name.toLowerCase(Locale.ROOT)))){
+            if(object==null){try(ResultSet rs=m.getSchemas(catalog,literal(m,candidate))){if(rs.next())return candidate;}catch(SQLException|AbstractMethodError unsupported){return name;}}
+            else try(ResultSet rs=m.getTables(catalog,literal(m,schema),literal(m,candidate),null)){if(rs.next())return candidate;}
+        }
+        return name;
     }
     private static String literal(DatabaseMetaData m,String s)throws SQLException {String e=m.getSearchStringEscape();return s.replace(e,e+e).replace("%",e+"%").replace("_",e+"_");}
     private static JsonNode crossCatalogResult(JsonNode result){if(result instanceof ObjectNode object&&object.has("canDelete"))object.put("canDelete",false).put("canRename",false).put("canTruncate",false).put("canRefresh",false).put("reason","Use a saved connection targeting this database before changing its objects. Browsing does not retarget execution.");return result;}

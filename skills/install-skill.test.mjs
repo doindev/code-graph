@@ -25,7 +25,7 @@ test('all selected clients receive skill and references; unchanged installs are 
       const result=await installSkill({project,client});
       assert.equal(result.status,'installed');
       assert.match(await readFile(path.join(result.destination,'SKILL.md'),'utf8'),/name: code-graph/);
-      await access(path.join(result.destination,'references','approvals-and-jobs.md'));
+      await access(path.join(result.destination,'references','databases.md'));
       assert.deepEqual(await inventory(result.destination),await inventory(source));
       assert.equal((await installSkill({project,client})).status,'already-installed');
       await assert.rejects(access(path.join(project,clients[client],'mcp.json')));
@@ -122,11 +122,11 @@ test('global dry-run and documented config overrides are explicit; customized cl
     assert.ok((await installSkills({...options,dryRun:true})).every(item=>item.status==='would-install'));
     assert.deepEqual(await readdir(userHome),[]);
     const first=await installSkill({...options,client:'codex'});
-    await writeFile(path.join(first.destination,'references','approvals-and-jobs.md'),'customized policy');
+    await writeFile(path.join(first.destination,'references','databases.md'),'customized policy');
     const results=await installSkills(options);
     assert.equal(results[0].status,'skipped-existing');
     assert.ok(results.slice(1).every(item=>item.status==='installed'));
-    assert.equal(await readFile(path.join(first.destination,'references','approvals-and-jobs.md'),'utf8'),'customized policy');
+    assert.equal(await readFile(path.join(first.destination,'references','databases.md'),'utf8'),'customized policy');
     const environment={CLAUDE_CONFIG_DIR:path.join(root,'claude config'),COPILOT_HOME:path.join(root,'copilot config')};
     const redirected=await installSkills({...options,client:'claude,copilot',environment});
     assert.ok(redirected.every(item=>item.status==='installed'));

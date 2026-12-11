@@ -11,6 +11,10 @@ import java.util.*;
 
 /** Composition-only bridge; database documents never enter anonymous graph responses. */
 public final class ProjectContextBridge implements ProjectContextHost {
+    /** Maps call arguments to a registered DBA repository for activity attribution. */
+    public static java.util.function.Function<JsonNode, java.util.Optional<io.doindev.codegraph.mcp.activity.McpCallRecorder.Repo>> repositoryAttribution(DbaRuntime dba) {
+        return args -> dba.repositoryAttribution(args).map(r -> new io.doindev.codegraph.mcp.activity.McpCallRecorder.Repo(r.id(), r.name(), null));
+    }
     private static final ObjectMapper JSON=new ObjectMapper();
     private final Workspace workspace;private final WorkspaceTools registry;
     private ProjectContextBridge(Workspace workspace,WorkspaceTools registry){this.workspace=workspace;this.registry=registry;}
@@ -25,7 +29,7 @@ public final class ProjectContextBridge implements ProjectContextHost {
             public ToolResponse call(JsonNode args){String project=args.path("project").asText(workspace.defaultProject()==null?"":workspace.defaultProject().name());ToolResponse response=delegate.call(args);if(!response.error())dba.projectQueried(project);return response;}
         });}
     }
-    public JsonNode projects(){ArrayNode out=JSON.createArrayNode();for(var p:workspace.projects()){var status=p.graph().status();out.addObject().put("id",DbaRuntime.projectContextId(p.root().toString())).put("name",p.name()).put("generation",status.generation()).put("state",status.state()).put("files",status.filesIndexed()).put("symbols",status.symbolCount()).put("dirtyPending",status.dirtyPending());}return out;}
+    public JsonNode projects(){ArrayNode out=JSON.createArrayNode();for(var p:workspace.projects()){var status=p.graph().status();out.addObject().put("id",DbaRuntime.projectContextId(p.root().toString())).put("name",p.name()).put("root",p.root().toString()).put("generation",status.generation()).put("state",status.state()).put("files",status.filesIndexed()).put("symbols",status.symbolCount()).put("dirtyPending",status.dirtyPending());}return out;}
     public DocumentStore documents(){return workspace.contextDocuments();}
     public AutoCloseable hold(String id){for(var p:workspace.projects())if(DbaRuntime.projectContextId(p.root().toString()).equals(id)){var lease=registry.lifecycle().use(p.name());return lease==null?()->{}:lease;}return ()->{};}
     public JsonNode references(String id,String schema,String object){

@@ -24,7 +24,7 @@ class MysqlScriptTest {
         assertThrows(IllegalArgumentException.class,()->parse("SET SESSION sql_mode=@saved; SELECT 1;", ""));
         assertThrows(IllegalArgumentException.class,()->parse("/*!80000 SELECT 1 */;", ""));
         assertThrows(IllegalArgumentException.class,()->parse("SELECT 1\nDELIMITER $$\n", ""));
-        assertThrows(IllegalArgumentException.class,()->parse("SELECT 1;".repeat(33), ""));
+        assertThrows(IllegalArgumentException.class,()->parse("SELECT 1;".repeat(SqlScript.MAX_UNITS+1), ""));
     }
     @Test void nativeSingleDefinitionAndLargeMigrationStayIntact(){
         String sql="CREATE PROCEDURE p() BEGIN SELECT '"+"a".repeat(17000)+"'; END";

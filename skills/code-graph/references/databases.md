@@ -1,0 +1,65 @@
+# Databases through code-graph
+
+The user registers repositories and their database connections in the code-graph `/dba`
+page. Each connection belongs to one repository and one environment: DEV, TEST, STAGE or
+PROD. Agents only ever see names, environments, engines and notes.
+
+## Find the connection
+
+```json
+dba_list_connections {"path": "C:/src/orders-app"}
+```
+
+returns, for example:
+
+```json
+{"repositories": [{"name": "orders-app", "path": "C:/src/orders-app",
+  "connections": [
+    {"name": "orders dev", "environment": "DEV", "engine": "postgresql", "notes": "local docker"},
+    {"name": "orders prod", "environment": "PROD", "engine": "postgresql", "notes": "read replica"}]}]}
+```
+
+With no arguments it uses the client's workspace root, falling back to all repositories.
+Pass `repository` to other tools only when the same connection name exists in several
+repositories. If a connection is missing or unassigned, ask the user to add it in `/dba`;
+you cannot create or edit connections.
+
+## Run SQL
+
+```json
+dba_execute {"connection": "orders dev", "sql": "UPDATE orders SET status='shipped' WHERE id=?", "parameters": [42], "purpose": "Fix order 42 status"}
+```
+
+- Any statement may be submitted. Do not hold back writes because you assume access is
+  read-only. The user decides in the approval prompt, which shows the connection,
+  database, schema and SQL.
+- `purpose` is shown to the user; keep it to one clear sentence.
+- `database`/`schema` default to the connection's own (or the user's default schema).
+- Scripts: separate statements with `;`. Results come back per statement with
+  `statementIndex`. If one fails, the error names it; earlier statements may have run.
+- Large results are truncated to the configured row limit; add `WHERE`/`LIMIT` (or the
+  engine's equivalent, e.g. `FETCH FIRST n ROWS ONLY` on Oracle/Db2, `TOP n` on SQL Server).
+- The SQL size limit is set by the user (Settings → Limits). If you hit it, split the work.
+
+Responses:
+
+| `status` | Meaning | Do |
+|---|---|---|
+| `ok` | Ran | Use `results`; `approval.rule` says if a saved rule allowed it |
+| `denied` | User said no | Do not resubmit; explain and ask in chat |
+| `approval_timeout` | Nobody answered | Ask the user in chat before trying again |
+| `cancelled` | Session or call ended | Resubmit only if the user still wants it |
+| `error` | Validation, connection or SQL error | Read `error.message`, `sqlState`, `hint`; fix the SQL |
+
+`error.code` `writes_blocked` means the user turned on "Block all writes" for that
+connection: tell the user instead of retrying.
+
+## Other tools
+
+- `dba_describe {"connection": "...", "schema": "public", "object": "orders"}`: columns,
+  keys and indexes. Without `object` it lists objects; without `schema` it lists schemas.
+- `dba_explain {"connection": "...", "sql": "SELECT ..."}`: estimated plan (SELECT only).
+- `dba_test_connection {"connection": "..."}`: checks the same path `dba_execute` uses.
+- `dba_native_command`: MongoDB and Redis connections.
+- `dba_recent_failures {"hours": 24}`: recent failed calls with hints. A response with
+  `repeatCount` means you are repeating the same mistake; change approach.

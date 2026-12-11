@@ -30,11 +30,12 @@ final class ExternalMaven {
     static Properties run(Path root,DriverDownloadConfig config,Properties input,BooleanSupplier cancelled,Consumer<String> progress)throws Exception {
         Path work=Files.createTempDirectory(root,".maven-");Process process=null;Thread reader=null;
         StringBuilder tail=new StringBuilder();Integer exit=null;
-        Set<String> secrets=new HashSet<>();
+        Set<String> secrets=new HashSet<>();List<String> commandLine=List.of();Path settingsUsed=null;String javaHomeUsed=null;
         try{
             Path executable=executable(config);
             var settingsPaths=new ArrayList<Path>();
-            settingsPaths.add(config.settings()!=null?config.settings():Path.of(System.getProperty("user.home"),".m2","settings.xml"));
+            settingsUsed=config.settings()!=null?config.settings():Path.of(System.getProperty("user.home"),".m2","settings.xml");
+            settingsPaths.add(settingsUsed);
             settingsPaths.add(executable.getParent().resolve("../conf/settings.xml").normalize());
             secrets.addAll(DriverDiagnostics.settingsSecrets(settingsPaths));
             try(var out=Files.newOutputStream(work.resolve("request.properties"))){input.store(out,"Driver coordinates only");}
@@ -62,7 +63,7 @@ final class ExternalMaven {
             List<String> args=new ArrayList<>(List.of(executable.toString(),"-B","-ntp","-U","-C",
                 "-Dstyle.color=never","-Dmaven.ext.class.path="+extension,"-f",work.resolve("pom.xml").toString()));
             if(config.settings()!=null){args.add("-s");args.add(config.settings().toString());}
-            if(config.insecureTls())args.addAll(List.of("-Dmaven.resolver.transport=wagon",
+            if(config.insecureTls())args.addAll(List.of("-Daether.connector.https.securityMode=insecure","-Dmaven.resolver.transport=wagon",
                 "-Dmaven.wagon.http.ssl.insecure=true","-Dmaven.wagon.http.ssl.allowall=true","-Dmaven.wagon.http.ssl.ignore.validity.dates=true"));
             else args.addAll(List.of("-Daether.connector.https.securityMode=default","-Dmaven.wagon.http.ssl.insecure=false",
                 "-Dmaven.wagon.http.ssl.allowall=false","-Dmaven.wagon.http.ssl.ignore.validity.dates=false"));
@@ -70,7 +71,9 @@ final class ExternalMaven {
             ProcessBuilder builder=new ProcessBuilder(command(args)).directory(work.toFile()).redirectErrorStream(true);
             builder.environment().remove("MAVEN_ARGS"); // no inherited goals/-X; Maven JVM/trust options remain.
             builder.environment().remove("MAVEN_PROJECTBASEDIR");
-            builder.environment().putIfAbsent("JAVA_HOME",System.getProperty("java.home"));
+            // The bundled extension targets this runtime's Java version; an older JAVA_HOME cannot load it.
+            builder.environment().put("JAVA_HOME",javaHomeUsed=compatibleJavaHome(builder.environment().get("JAVA_HOME")));
+            commandLine=List.copyOf(args);
             if(config.certPem()!=null&&!config.insecureTls()){
                 Path trust=trustStore(work,config.certPem(),Path.of(builder.environment().get("JAVA_HOME")));
                 String old=builder.environment().getOrDefault("MAVEN_OPTS","");
@@ -101,7 +104,11 @@ final class ExternalMaven {
         }catch(InterruptedException|CancellationException e){throw new CancellationException("Maven driver operation cancelled");}
         catch(Exception e){
             String log;synchronized(tail){log=tail.toString();}
-            throw new DriverDiagnostics.Failure(DriverDiagnostics.describe(input.getProperty("operation"),"maven",e,log,secrets,exit));
+            var described=DriverDiagnostics.describe(input.getProperty("operation"),"maven",e,log,secrets,exit);
+            described.put("command",DriverDiagnostics.redact(String.join(" ",commandLine),secrets));
+            if(settingsUsed!=null)described.put("settingsXml",settingsUsed.toString()+(Files.isRegularFile(settingsUsed)?"":" (not found; Maven defaults apply)"));
+            if(javaHomeUsed!=null)described.put("javaHome",javaHomeUsed);
+            throw new DriverDiagnostics.Failure(described);
         }finally{
             if(process!=null&&process.isAlive()){
                 var descendants=process.descendants().toList();descendants.forEach(ProcessHandle::destroyForcibly);process.destroyForcibly();
@@ -113,6 +120,19 @@ final class ExternalMaven {
             try(var files=Files.walk(work)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
             secrets.clear();
         }
+    }
+    /** Keeps the user's JAVA_HOME (and its trust store) when it can run the extension; otherwise this runtime's. */
+    static String compatibleJavaHome(String configured){
+        String own=System.getProperty("java.home");
+        if(configured==null||configured.isBlank())return own;
+        try{
+            Path release=Path.of(configured).resolve("release");
+            if(Files.isRegularFile(release))for(String line:Files.readAllLines(release)){
+                var m=java.util.regex.Pattern.compile("^JAVA_VERSION=\"?(?:1\\.)?(\\d+)").matcher(line);
+                if(m.find())return Integer.parseInt(m.group(1))>=Runtime.version().feature()?configured:own;
+            }
+        }catch(Exception unreadable){/* fall through */}
+        return own;
     }
     static List<String> command(List<String> args){
         if(!System.getProperty("os.name").startsWith("Windows"))return args;

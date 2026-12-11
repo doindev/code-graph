@@ -24,6 +24,10 @@ public final class CodeGraphMcpServer implements AutoCloseable {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final JacksonMcpJsonMapper JSON = new JacksonMcpJsonMapper(MAPPER);
+    /** Process-wide observer for every tool call (activity log + hints); null disables recording. */
+    private static volatile io.doindev.codegraph.mcp.activity.McpCallRecorder recorder;
+    public static void recorder(io.doindev.codegraph.mcp.activity.McpCallRecorder value) { recorder = value; }
+    public static io.doindev.codegraph.mcp.activity.McpCallRecorder recorder() { return recorder; }
 
     private final McpSyncServer server;
     private final java.util.concurrent.atomic.AtomicReference<com.fasterxml.jackson.databind.node.ObjectNode> identity;
@@ -46,6 +50,28 @@ public final class CodeGraphMcpServer implements AutoCloseable {
         };
         CodeGraphMcpServer result=serve(serverName, version, tools, new StdioServerTransportProvider(JSON,input,System.out));
         result.ownedTools=tools;result.stdioEnded=ended;return result;
+    }
+    /** MCP progress notifications keep clients from timing out while a call waits for the user's approval. */
+    private static java.util.function.BiConsumer<String, Long> progress(io.modelcontextprotocol.server.McpSyncServerExchange exchange, Object token) {
+        if (token == null) return null;
+        java.util.concurrent.atomic.AtomicLong step = new java.util.concurrent.atomic.AtomicLong();
+        return (message, elapsed) -> {
+            try { exchange.progressNotification(new io.modelcontextprotocol.spec.McpSchema.ProgressNotification(token, (double) step.incrementAndGet(), null, message)); }
+            catch (RuntimeException ignored) { /* the client went away; the call itself notices */ }
+        };
+    }
+    /** dba_list_connections without a path: use the client's first workspace root, when it advertises roots. */
+    private static JsonNode withClientRoot(io.modelcontextprotocol.server.McpSyncServerExchange exchange, String tool, JsonNode args) {
+        if (!"dba_list_connections".equals(tool) || !(args instanceof com.fasterxml.jackson.databind.node.ObjectNode object) || object.hasNonNull("path") || object.hasNonNull("repository")) return args;
+        try {
+            var capabilities = exchange.getClientCapabilities();
+            if (capabilities == null || capabilities.roots() == null) return args;
+            var roots = exchange.listRoots();
+            if (roots == null || roots.roots() == null || roots.roots().isEmpty()) return args;
+            String uri = roots.roots().get(0).uri();
+            if (uri != null && uri.startsWith("file:")) object.put("path", java.nio.file.Path.of(java.net.URI.create(uri)).toString());
+        } catch (RuntimeException unsupported) { /* fall back to all repositories */ }
+        return args;
     }
     private static void endSessions(List<GraphTool> tools){for(GraphTool tool:tools)if(tool instanceof DbaMcpTools.AgentTool agent)agent.endSession();}
     public void awaitStdioTermination()throws InterruptedException{if(stdioEnded==null)throw new IllegalStateException("Not a stdio server");stdioEnded.await();}
@@ -116,8 +142,10 @@ public final class CodeGraphMcpServer implements AutoCloseable {
                 .annotations(McpToolContracts.annotations(tool.spec().name()))
                 .build();
         return new McpServerFeatures.SyncToolSpecification(mcpTool, (exchange, request) -> {
+            long startedMs = System.currentTimeMillis(), startedNanos = System.nanoTime();
             ToolResponse response = tool instanceof DbaMcpTools.AgentTool agent
-                    ? agent.execute((String)exchange.transportContext().get(DbaMcpTools.PRINCIPAL), (String)exchange.transportContext().get(DbaMcpTools.SESSION), MAPPER.valueToTree(request.arguments()))
+                    ? agent.execute((String)exchange.transportContext().get(DbaMcpTools.PRINCIPAL), (String)exchange.transportContext().get(DbaMcpTools.SESSION),
+                            withClientRoot(exchange, tool.spec().name(), MAPPER.valueToTree(request.arguments())), progress(exchange, request.progressToken()))
                     : execute(tool, request.arguments());
             if (!response.error() && java.util.Set.of("index_status", "get_workspace_context").contains(tool.spec().name()) && identity.get() != null) {
                 try {
@@ -127,6 +155,14 @@ public final class CodeGraphMcpServer implements AutoCloseable {
                         response = ToolResponse.ok(object.toString());
                     }
                 } catch (java.io.IOException ignored) { /* Existing structured error handling below. */ }
+            }
+            var observer = recorder;
+            if (observer != null) {
+                var client = exchange.getClientInfo();
+                String session = exchange.transportContext().get(DbaMcpTools.SESSION) instanceof String s && !s.isBlank() ? s : exchange.sessionId();
+                response = observer.completed(tool.spec().name(), MAPPER.valueToTree(request.arguments()), session,
+                        client == null ? null : client.name(), client == null ? null : client.version(),
+                        startedMs, (System.nanoTime() - startedNanos) / 1_000_000, response);
             }
             java.util.Map<String, Object> structured;
             try { structured = McpToolContracts.structured(response, tool.spec().name()); }

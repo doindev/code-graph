@@ -16,7 +16,8 @@ class SqlScriptTest {
     }
     @Test void skipsCommentOnlyUnitsAndBoundsCount(){
         assertEquals(1,SqlScript.extract("; -- comment\n; SELECT 1;;").size());
-        assertThrows(IllegalArgumentException.class,()->SqlScript.extract("SELECT 1;".repeat(33)));
+        assertThrows(IllegalArgumentException.class,()->SqlScript.extract("SELECT 1;".repeat(SqlScript.MAX_UNITS+1)));
+        assertEquals(SqlScript.MAX_UNITS,SqlScript.extract("SELECT 1;".repeat(SqlScript.MAX_UNITS)).size());
         assertThrows(IllegalArgumentException.class,()->SqlScript.extract("/* only comment */"));
     }
 

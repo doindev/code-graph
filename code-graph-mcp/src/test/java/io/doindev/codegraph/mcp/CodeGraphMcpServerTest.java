@@ -68,9 +68,10 @@ class CodeGraphMcpServerTest {
     @Test void annotationsAreConservativeForLiveJobsAndMutations() {
         assertTrue(McpToolContracts.annotations("search_symbols").readOnlyHint());
         assertTrue(McpToolContracts.annotations("search_symbols").idempotentHint());
-        assertFalse(McpToolContracts.annotations("dba_execute_read_query").idempotentHint());
-        assertFalse(McpToolContracts.annotations("dba_request_live_sql").readOnlyHint());
-        assertTrue(McpToolContracts.annotations("dba_request_live_sql").destructiveHint());
+        assertFalse(McpToolContracts.annotations("dba_describe").idempotentHint());
+        assertTrue(McpToolContracts.annotations("dba_list_connections").readOnlyHint());
+        assertFalse(McpToolContracts.annotations("dba_execute").readOnlyHint());
+        assertTrue(McpToolContracts.annotations("dba_execute").destructiveHint());
         assertTrue(McpToolContracts.annotations("remove_project").destructiveHint());
     }
 
