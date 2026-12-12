@@ -131,7 +131,7 @@ export function connectionEditor({api,toast,saved,csrf}) {
     const notesLabel=el('label','Notes for agents (optional)');const notes=el('textarea');notes.id='ce-notes';notes.rows=2;notes.maxLength=500;notes.value=profile?.notes??'';notes.placeholder='e.g. read replica of orders; reports run here';
     notes.addEventListener('input',()=>changed());notesLabel.append(notes);general.append(notesLabel);assignment.notes=notes;
     const blockLabel=el('label',null,'checkbox-row');const block=el('input');block.type='checkbox';block.id='ce-readOnly';block.checked=!!profile?.readOnly;
-    block.addEventListener('change',()=>changed());blockLabel.append(block,document.createTextNode(' Block all writes (agents can only read; nothing else is prompted)'));general.append(blockLabel);assignment.readOnly=block;
+    block.addEventListener('change',()=>changed());const blockText=el('span',null,'checkbox-text');blockText.append(el('strong','Block all writes'),el('small','Agents can only read on this connection; nothing else is prompted.','muted'));blockLabel.append(block,blockText);general.append(blockLabel);assignment.readOnly=block;
     general.append(el('small','Agents see the connection name, environment, engine and notes — never the URL, host, username or credentials. Writes are reviewed in an approval prompt unless blocked here.','muted'));
   }
   function withAssignment(result){
