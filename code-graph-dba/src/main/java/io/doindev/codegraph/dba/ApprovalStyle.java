@@ -150,43 +150,91 @@ final class ApprovalStyle {
     static JPopupMenu menu() {
         JPopupMenu menu = new JPopupMenu();
         menu.setBackground(SURFACE);
-        menu.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(LINE), new EmptyBorder(4, 0, 4, 0)));
+        menu.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(78, 92, 116)), new EmptyBorder(6, 0, 6, 0)));
         return menu;
     }
 
-    static JMenuItem item(String text) {
+    /** Opens a popup above its button (the buttons sit at the bottom edge of the window), aligned to the button's right or left edge. */
+    static void showAbove(JPopupMenu menu, JComponent button, boolean alignRight) {
+        Dimension size = menu.getPreferredSize();
+        menu.show(button, alignRight ? button.getWidth() - size.width : 0, -size.height - 6);
+    }
+
+    static JMenuItem item(String text) { return item(text, null); }
+
+    /** A menu item with an optional second line saying what choosing it means. */
+    static JMenuItem item(String text, String description) {
         JMenuItem item = new JMenuItem(text) {
-            @Override protected void paintComponent(Graphics g) {
-                g.setColor(isArmed() && isEnabled() ? new Color(52, 72, 102) : SURFACE);
-                g.fillRect(0, 0, getWidth(), getHeight());
-                g.setColor(isEnabled() ? TEXT : SUBTLE);
-                g.setFont(getFont());
-                ((Graphics2D) g).setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            @Override public Dimension getPreferredSize() {
+                FontMetrics title = getFontMetrics(getFont()), small = getFontMetrics(getFont().deriveFont(12f));
                 Insets in = getInsets();
-                FontMetrics fm = g.getFontMetrics();
-                g.drawString(getText(), in.left, (getHeight() - fm.getHeight()) / 2 + fm.getAscent());
+                int w = Math.max(title.stringWidth(getText()), description == null ? 0 : small.stringWidth(description));
+                int h = title.getHeight() + (description == null ? 0 : small.getHeight() + 2);
+                return new Dimension(Math.max(300, w + in.left + in.right), h + in.top + in.bottom);
+            }
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D p = (Graphics2D) g.create();
+                try {
+                    p.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    p.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                    p.setColor(SURFACE);
+                    p.fillRect(0, 0, getWidth(), getHeight());
+                    if (isArmed() && isEnabled()) {
+                        p.setColor(new Color(52, 76, 110));
+                        p.fillRoundRect(5, 1, getWidth() - 10, getHeight() - 2, 8, 8);
+                    }
+                    Insets in = getInsets();
+                    FontMetrics title = p.getFontMetrics(getFont());
+                    p.setFont(getFont());
+                    p.setColor(isEnabled() ? TEXT : SUBTLE);
+                    int y = in.top + title.getAscent();
+                    p.drawString(getText(), in.left, y);
+                    if (description != null) {
+                        Font f = getFont().deriveFont(12f);
+                        p.setFont(f);
+                        p.setColor(isEnabled() ? MUTED : new Color(98, 110, 130));
+                        p.drawString(description, in.left, y + title.getDescent() + 2 + p.getFontMetrics(f).getAscent());
+                    }
+                } finally { p.dispose(); }
             }
         };
         item.setFont(item.getFont().deriveFont(Font.PLAIN, 13f));
-        item.setBorder(new EmptyBorder(7, 14, 7, 18));
+        item.setBorder(new EmptyBorder(7, 16, 7, 18));
         item.setOpaque(true);
+        if (description != null) item.getAccessibleContext().setAccessibleDescription(description);
         return item;
     }
 
-    /** An HTML label that wraps at {@code width} pixels; CSS widths alone are not honoured reliably inside popups. */
-    static JLabel wrapped(String escapedHtml, int width) {
-        JLabel label = new JLabel("<html>" + escapedHtml + "</html>");
+    /** A thin divider in the window's line colour (the platform separator is a light, glossy line). */
+    static JComponent separator() {
+        JPopupMenu.Separator line = new JPopupMenu.Separator() {
+            @Override public Dimension getPreferredSize() { return new Dimension(1, 13); }
+            @Override protected void paintComponent(Graphics g) {
+                g.setColor(SURFACE);
+                g.fillRect(0, 0, getWidth(), getHeight());
+                g.setColor(LINE);
+                g.fillRect(12, getHeight() / 2, getWidth() - 24, 1);
+            }
+        };
+        return line;
+    }
+
+    /** A label wrapped into explicit lines no wider than {@code width}, so its height is exact (HTML auto-wrap is not, inside popups). */
+    static JLabel wrapped(String plain, int width) {
+        JLabel label = new JLabel();
         label.setFont(label.getFont().deriveFont(Font.PLAIN, 12f));
-        label.setBorder(new EmptyBorder(8, 14, 6, 14));
-        javax.swing.text.View view = (javax.swing.text.View) label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey);
-        if (view != null) {
-            view.setSize(width, 0);
-            Insets in = label.getInsets();
-            int w = (int) Math.ceil(Math.min(width, view.getPreferredSpan(javax.swing.text.View.X_AXIS)));
-            view.setSize(w, 0);
-            int h = (int) Math.ceil(view.getPreferredSpan(javax.swing.text.View.Y_AXIS));
-            label.setPreferredSize(new Dimension(w + in.left + in.right, h + in.top + in.bottom));
+        label.setBorder(new EmptyBorder(4, 16, 6, 16));
+        FontMetrics fm = label.getFontMetrics(label.getFont());
+        StringBuilder html = new StringBuilder("<html>"), line = new StringBuilder();
+        for (String word : plain.strip().split("\\s+")) {
+            if (line.length() > 0 && fm.stringWidth(line + " " + word) > width) {
+                html.append(ApprovalPresentation.escape(line.toString())).append("<br>");
+                line.setLength(0);
+            }
+            if (line.length() > 0) line.append(' ');
+            line.append(word);
         }
+        label.setText(html.append(ApprovalPresentation.escape(line.toString())).append("</html>").toString());
         return label;
     }
 

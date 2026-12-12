@@ -159,28 +159,31 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
         if(r.has("selectPermission")&&!writes){
             JButton read=ApprovalStyle.button("Allow SELECTs…",ApprovalStyle.Kind.SECONDARY);read.setEnabled(r.path("selectPermission").path("eligible").asBoolean());read.setToolTipText(r.path("selectPermission").path("reason").asText());
             JPopupMenu scopes=ApprovalStyle.menu();String[] levels={"object","schema","database","connection"},labels={"These tables/views…","These schemas…","These databases…","This connection…"};
-            for(int i=0;i<levels.length;i++){String level=levels[i];JMenuItem item=ApprovalStyle.item(labels[i]);item.addActionListener(e->chooseReadScope(r,level));scopes.add(item);}
-            JMenuItem custom=ApprovalStyle.item("Custom selection…");custom.addActionListener(e->detailed.run());scopes.add(custom);
-            read.addActionListener(e->scopes.show(read,0,read.getHeight()));actions.add(read);
+            String[] scopeHelp={"Only the tables and views this query reads","Every table and view in the schemas it reads","Everything in the databases it reads","Any SELECT on this connection"};
+            for(int i=0;i<levels.length;i++){String level=levels[i];JMenuItem item=ApprovalStyle.item(labels[i],scopeHelp[i]);item.addActionListener(e->chooseReadScope(r,level));scopes.add(item);}
+            JMenuItem custom=ApprovalStyle.item("Custom selection…","Pick objects in the browser review");custom.addActionListener(e->detailed.run());scopes.add(custom);
+            read.addActionListener(e->ApprovalStyle.showAbove(scopes,read,false));read.putClientProperty("approval.popup",scopes);actions.add(read);
         }
         if(r.path("approvalChoices").isArray()){
             JButton arrow=ApprovalStyle.button("More ▾",ApprovalStyle.Kind.SECONDARY);arrow.setToolTipText("Reusable approval choices");arrow.getAccessibleContext().setAccessibleName("Reusable approval choices");
             JPopupMenu menu=ApprovalStyle.menu();
             for(JsonNode choice:r.path("approvalChoices")){
                 if(java.util.Set.of("session_exact","always_exact","approve_once").contains(choice.path("action").asText()))continue;
-                JMenuItem item=ApprovalStyle.item(choice.path("label").asText());
+                String lifetime=choice.path("lifetime").asText();
+                String meaning=choice.path("enabled").asBoolean()?"Same kind of statement on these objects · "+("mcp_session".equals(lifetime)?"until this agent session ends":"until you revoke it"):"Not available for this request";
+                JMenuItem item=ApprovalStyle.item(choice.path("label").asText(),meaning);
                 item.setEnabled(choice.path("enabled").asBoolean());item.setToolTipText(choice.path("reason").asText()+" · "+choice.path("lifetime").asText());
                 item.getAccessibleContext().setAccessibleDescription(item.getToolTipText());item.addActionListener(e->resolve(choice.path("action").asText(),true));menu.add(item);
             }
             String unavailable=ApprovalPresentation.reusableUnavailable(r);
             if(!unavailable.isBlank()){
-                menu.addSeparator();
-                JLabel explanation=ApprovalStyle.wrapped(ApprovalPresentation.escape(unavailable),300);
+                menu.add(ApprovalStyle.separator());
+                JLabel explanation=ApprovalStyle.wrapped(unavailable,300);
                 explanation.setName("approval-reuse-unavailable");explanation.setForeground(ApprovalStyle.MUTED);
                 explanation.getAccessibleContext().setAccessibleName("Reusable approval unavailable");
                 explanation.getAccessibleContext().setAccessibleDescription(unavailable);menu.add(explanation);
             }
-            arrow.addActionListener(e->menu.show(arrow,Math.min(0,arrow.getWidth()-menu.getPreferredSize().width),arrow.getHeight()));
+            arrow.addActionListener(e->ApprovalStyle.showAbove(menu,arrow,true));arrow.putClientProperty("approval.popup",menu);
             if(menu.getComponentCount()>0)actions.add(arrow);
             // Always allow (this session / until revoked) are first-class buttons; similar-statement rules stay in the menu.
             for(JsonNode choice:r.path("approvalChoices"))if(java.util.Set.of("session_exact","always_exact").contains(choice.path("action").asText())){

@@ -131,6 +131,48 @@ class ApprovalCardRenderTest {
         assertTrue(strip.contains(r), "A narrow window wraps the target line instead of hiding it: " + r + " in " + strip);
     }
 
+    /** Draws a button's popup where it opens (above the button) on top of the rendered card. */
+    static Rectangle renderWithPopup(ObjectNode r, String buttonText, String file) throws Exception {
+        var out = new Object() { Rectangle popup; };
+        EventQueue.invokeAndWait(() -> {
+            try {
+                var content = new DesktopApprovals().content(r, () -> {}, new JRootPane());
+                JPanel body = content.body();
+                content.countdown().setText(DesktopApprovals.remaining(287, 1));
+                int width = 1040, height = DesktopApprovals.preferredHeight(r) - 30;
+                body.setSize(width, height);
+                layout(body);
+                JButton button = (JButton) all(body).stream().filter(c -> c instanceof JButton b && buttonText.equals(b.getText())).findFirst().orElseThrow();
+                JPopupMenu menu = (JPopupMenu) button.getClientProperty("approval.popup");
+                Dimension size = menu.getPreferredSize();
+                menu.setSize(size);
+                layout(menu);
+                Point at = SwingUtilities.convertPoint(button, 0, 0, body);
+                boolean right = buttonText.startsWith("More");
+                Rectangle where = new Rectangle(right ? at.x + button.getWidth() - size.width : at.x, at.y - size.height - 6, size.width, size.height);
+                BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = image.createGraphics();
+                try {
+                    g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                    body.printAll(g);
+                    Graphics2D m = (Graphics2D) g.create(where.x, where.y, where.width, where.height);
+                    try { menu.printAll(m); } finally { m.dispose(); }
+                } finally { g.dispose(); }
+                ImageIO.write(image, "png", Path.of("target", file).toFile());
+                out.popup = where;
+                assertTrue(new Rectangle(0, 0, width, height).contains(where), "Popup opens inside the window: " + where);
+            } catch (Exception e) { throw new RuntimeException(e); }
+        });
+        return out.popup;
+    }
+
+    @Test void dropdownsOpenAboveTheirButtonsWithExplainedChoices() throws Exception {
+        renderWithPopup(script(), "More ▾", "approval-menu-write.png");
+        ObjectNode read = request("DEV", "SELECT id, name FROM public.mcp_test_items", false);
+        renderWithPopup(read, "More ▾", "approval-menu-read.png");
+        renderWithPopup(read, "Allow SELECTs…", "approval-menu-scopes.png");
+    }
+
     @Test void prodSingleStatementAndReadRequest() throws Exception {
         ObjectNode prod = request("PROD", "UPDATE public.orders SET status = 'shipped' WHERE id = 42", true);
         prod.put("connectionName", "orders-primary").put("database", "orders");

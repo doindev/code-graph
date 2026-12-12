@@ -109,7 +109,7 @@ class DesktopApprovalsTest {
                     assertEquals("approval-reuse-unavailable",explanation.getName());assertTrue(explanation.isShowing());
                     String reason=ApprovalPresentation.reusableUnavailable(r);
                     assertEquals(reason,explanation.getAccessibleContext().getAccessibleDescription());
-                    assertTrue(explanation.getText().contains(ApprovalPresentation.escape(reason)));
+                    assertTrue(explanation.getText().replace("<br>"," ").contains(ApprovalPresentation.escape(reason)));
                     if(!scenario.session()){
                         var snapshot=new java.awt.image.BufferedImage(menu.getWidth(),menu.getHeight(),java.awt.image.BufferedImage.TYPE_INT_ARGB);
                         var graphics=snapshot.createGraphics();try{menu.printAll(graphics);}finally{graphics.dispose();}
