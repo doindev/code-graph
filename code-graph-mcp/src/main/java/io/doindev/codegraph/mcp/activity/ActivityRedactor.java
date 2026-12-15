@@ -27,6 +27,12 @@ public final class ActivityRedactor {
             for (Iterator<Map.Entry<String, JsonNode>> it = object.fields(); it.hasNext(); ) {
                 var entry = it.next();
                 if (SECRET_KEY.matcher(entry.getKey()).matches() || entry.getKey().equals("secretProperties")) entry.setValue(TextNode.valueOf("[redacted]"));
+                // Bind values for ? markers may be passwords or personal data: keep only how many there were.
+                else if (entry.getKey().equals("parameters") && entry.getValue() instanceof ArrayNode values) {
+                    ArrayNode masked = values.arrayNode();
+                    for (int i = 0; i < values.size(); i++) masked.add("[redacted]");
+                    entry.setValue(masked);
+                }
                 else if (entry.getValue().isTextual()) entry.setValue(TextNode.valueOf(text(entry.getValue().asText())));
                 else scrub(entry.getValue(), depth + 1);
             }
@@ -38,13 +44,17 @@ public final class ActivityRedactor {
         }
     }
 
-    /** Redacts URL user-info and key=value secrets, then truncates. */
+    /** Redacts URL user-info, key=value secrets and SQL password clauses, then truncates. */
     public static String text(String value) {
         if (value == null) return null;
         String out = value
                 .replaceAll("(?i)([a-z][a-z0-9+.:-]*://)[^\\s/@'\"]+@", "$1[redacted]@")
                 .replaceAll("(?i)((?:password|passwd|pwd|passphrase|secret|token|api[-_]?key)\\s*[=:]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;&]+)", "$1[redacted]")
                 .replaceAll("(?im)((?:proxy-)?authorization\\s*[:=])[^\\r\\n]*", "$1 [redacted]")
+                // CREATE/ALTER USER|ROLE ... [ENCRYPTED] PASSWORD 'x' (PostgreSQL, H2, Db2, ...)
+                .replaceAll("(?i)(\\bPASSWORD\\s+)(?:'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\")", "$1'[redacted]'")
+                // IDENTIFIED [WITH plugin] BY|AS [PASSWORD|VALUES] x (MySQL, MariaDB, Oracle; Oracle allows it unquoted)
+                .replaceAll("(?i)(\\bIDENTIFIED\\s+(?:WITH\\s+\\S+\\s+)?(?:BY|AS)(?:\\s+PASSWORD|\\s+VALUES)?\\s+)(?:'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|[^\\s;,)]+)", "$1'[redacted]'")
                 .replaceAll("(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", "[redacted private key]");
         return out.length() > MAX_TEXT ? out.substring(0, MAX_TEXT) + "…[truncated]" : out;
     }

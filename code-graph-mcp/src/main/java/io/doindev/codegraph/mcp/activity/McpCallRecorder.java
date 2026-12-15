@@ -129,7 +129,8 @@ public final class McpCallRecorder {
         return out;
     }
 
-    static String hash(String session) {
+    /** The session key stored in the log: a short SHA-256 prefix, never the raw MCP session id. */
+    public static String hash(String session) {
         if (session == null || session.isBlank()) return null;
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(session.getBytes(StandardCharsets.UTF_8))).substring(0, 12); }
         catch (Exception impossible) { return null; }

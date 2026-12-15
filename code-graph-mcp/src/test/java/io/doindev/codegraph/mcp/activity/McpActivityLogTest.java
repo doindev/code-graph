@@ -115,4 +115,30 @@ class McpActivityLogTest {
         assertEquals("dba_execute", "dba_execute");
         assertEquals(ErrorAdvisor.signature("t", "c", "Table 'ORDERS_2024' not found at line 42"), ErrorAdvisor.signature("t", "c", "Table 'CUSTOMERS' not found at line 7"));
     }
+
+    @Test void sqlPasswordClausesAndBindValuesAreRedacted() {
+        var args = json.createObjectNode().put("sql", "CREATE USER app WITH PASSWORD 'S3cret!'; ALTER USER scott IDENTIFIED BY hunter2;"
+                + " CREATE USER y IDENTIFIED WITH mysql_native_password BY 'p@ss'; ALTER ROLE r ENCRYPTED PASSWORD \"dq-secret\"");
+        args.putArray("parameters").add("bind-secret").add(4242);
+        var redacted = ActivityRedactor.arguments(args);
+        String text = redacted.toString();
+        for (String secret : new String[] {"S3cret!", "hunter2", "p@ss", "dq-secret", "bind-secret", "4242"}) assertFalse(text.contains(secret), text);
+        assertEquals(2, redacted.path("parameters").size(), "only the number of bind values is kept");
+        assertTrue(redacted.path("sql").asText().startsWith("CREATE USER app WITH PASSWORD '[redacted]';"), text);
+        // A password column is not a password clause.
+        assertEquals("SELECT password FROM users", ActivityRedactor.text("SELECT password FROM users"));
+    }
+
+    @Test void argumentLoggingOffAlsoCoversFailures() throws Exception {
+        var settings = ActivitySettings.merge(ActivitySettings.defaults(), json.createObjectNode().put("logArguments", false));
+        try (var log = open(settings)) {
+            log.record(entry("dba_execute", "error", "r1"));
+            log.drain();
+            long failureId = log.failureGroups(Map.of()).path("groups").get(0).path("latestId").asLong();
+            var failure = log.get("failures", failureId).orElseThrow();
+            assertFalse(failure.toString().contains("xxxx"), "failure rows must not keep arguments: " + failure);
+            var call = log.get("calls", log.list(Map.of()).path("items").get(0).path("id").asLong()).orElseThrow();
+            assertFalse(call.toString().contains("xxxx"), call.toString());
+        }
+    }
 }

@@ -80,7 +80,7 @@ public final class DbaMcpTools {
         tools.add(blocking(runtime, stdioPrincipal, "dba_test_connection",
                 "Test a registered connection using exactly the path dba_execute uses; returns ok with product/version and the selected database/schema, or the database's error with guidance.",
                 props(p -> { target(p); p.putObject("database").put("type", "string"); p.putObject("schema").put("type", "string"); }), List.of("connection")));
-        tools.add(new RecentFailuresTool());
+        tools.add(new RecentFailuresTool(runtime, stdioPrincipal));
         if (runtime != null && stdioPrincipal != null) {
             String principal = stdioPrincipal.get(), session = "stdio:" + UUID.randomUUID();
             runtime.registerMcpSession(session, principal, Long.MAX_VALUE);
@@ -156,13 +156,21 @@ public final class DbaMcpTools {
         }
     }
 
-    /** Recent failed tool calls with hints, read from the MCP activity log. */
+    /**
+     * Recent failed tool calls with hints, read from the MCP activity log. Trusted local agents see every
+     * session's failures; any other identity (for example a token-authenticated remote agent) sees only the
+     * failures of its own MCP session, because error text can contain row data from other connections.
+     */
     static final class RecentFailuresTool implements GraphTool {
+        private final DbaRuntime runtime; private final Supplier<String> stdio;
+        RecentFailuresTool(DbaRuntime runtime, Supplier<String> stdio) { this.runtime = runtime; this.stdio = stdio; }
         private final ToolSpec spec = new ToolSpec("dba_recent_failures",
                 "List recent failed code-graph tool calls (database and graph) with their error, hint and how often each happened. Use it when you are stuck or a call keeps failing.",
                 schema(Map.of("hours", "integer", "tool", "string", "limit", "integer"), List.of()).toString());
         public ToolSpec spec() { return spec; }
-        public ToolResponse call(JsonNode args) {
+        /** Without a caller identity nothing is known about the caller, so it gets no other session's failures. */
+        public ToolResponse call(JsonNode args) { return execute(null, null, args); }
+        ToolResponse execute(String transportPrincipal, String session, JsonNode args) {
             var recorder = CodeGraphMcpServer.recorder();
             if (recorder == null || recorder.log() == null) return ToolResponse.ok("{\"failures\":[],\"message\":\"The activity log is not enabled\"}");
             try {
@@ -172,6 +180,11 @@ public final class DbaMcpTools {
                 filter.put("since", String.valueOf(System.currentTimeMillis() - hours * 3_600_000L));
                 filter.put("limit", String.valueOf(limit));
                 if (args != null && !args.path("tool").asText("").isBlank()) filter.put("tool", args.path("tool").asText());
+                if (!trusted(stdio != null ? stdio.get() : transportPrincipal)) {
+                    String own = io.doindev.codegraph.mcp.activity.McpCallRecorder.hash(session);
+                    if (own == null) return ToolResponse.ok("{\"failures\":[],\"message\":\"No MCP session: only the calling session's own failures can be listed\"}");
+                    filter.put("session", own);
+                }
                 JsonNode groups = recorder.log().failureGroups(filter);
                 ObjectNode out = JSON.createObjectNode().put("hours", hours);
                 ArrayNode failures = out.putArray("failures");
@@ -185,6 +198,11 @@ public final class DbaMcpTools {
             } catch (Exception e) {
                 return ToolResponse.fail("Activity log query failed: " + e.getMessage());
             }
+        }
+        private boolean trusted(String principal) {
+            if (runtime == null || principal == null) return false;
+            String local = runtime.trustedLocalAgent();
+            return local != null && local.equals(principal);
         }
     }
 }

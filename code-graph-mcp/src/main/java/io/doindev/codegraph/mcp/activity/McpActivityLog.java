@@ -136,7 +136,7 @@ public final class McpActivityLog implements AutoCloseable {
              PreparedStatement failures = writer.prepareStatement("INSERT INTO failures(" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             for (ActivityEntry e : batch) {
                 bind(calls, e, logArgs); calls.addBatch();
-                if (e.failure()) { bind(failures, e, true); failures.addBatch(); }
+                if (e.failure()) { bind(failures, e, logArgs); failures.addBatch(); }
             }
             calls.executeBatch(); failures.executeBatch();
             writer.commit();

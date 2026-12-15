@@ -21,9 +21,9 @@ final class AgentAuthorization {
         if(automatic) {
             Profiles.text(input,"connectionId",36);
             if(!profile.path("name").asText().equals(Profiles.text(input,"connectionName",120))) throw new IllegalArgumentException("Exact connectionName must match connectionId");
-            Profiles.text(input,"database",128);
-            String vendor=profile.path("templateId").asText();
-            if(!Set.of("mysql","mariadb","sqlite","clickhouse").contains(vendor)) Profiles.text(input,"schema",128);
+            // Optional, like in review mode: ApprovalScope resolves the connection's own defaults.
+            if(input.hasNonNull("database")) Profiles.text(input,"database",128);
+            if(input.hasNonNull("schema")) Profiles.text(input,"schema",128);
         }
         return ApprovalScope.resolve(profile,input);
     }

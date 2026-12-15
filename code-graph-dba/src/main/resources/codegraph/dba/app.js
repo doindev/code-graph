@@ -185,7 +185,7 @@ async function loadActivity(reset){
   if(activityTable==='failures'){
     table.tHead.innerHTML='<tr><th>Last seen</th><th>Tool</th><th>Count</th><th>Error</th><th>Hint</th><th>Repository</th></tr>';
     const groups=await api('/activity/failures?'+q);
-    for(const g of groups.items??groups){
+    for(const g of groups.groups??[]){
       const tr=el('tr');const s=g.sample??{};
       tr.append(el('td',when(g.lastSeen)),el('td',g.tool),el('td',String(g.count)),el('td',s.errorMessage||g.signature,'error'),el('td',s.hint||''),el('td',s.repositoryName||'Unattributed'));
       tr.onclick=safe(()=>detail('failures',g.latestId));body.append(tr);
@@ -227,7 +227,7 @@ async function loadSettings(){
   const s=await api('/settings'),f=$('settings-form').elements;
   f.maxSqlKiB.value=Math.round(s.maxSqlBytes/1024);f.agentRows.value=s.agentRows;f.timeoutSeconds.value=s.timeoutSeconds;
   f.memory.value=s.memoryBudget?Math.round(s.memoryBudget/(1<<20))+'m':'';f.approvalTimeoutSeconds.value=s.approvalTimeoutSeconds??'';
-  $('approval-mode').textContent=s.approvalMode==='yolo'?'YOLO mode is on: agent requests run without approval (startup flag).':'Agent statements that are not already allowed open an approval prompt.';
+  $('approval-mode').textContent=s.yolo?'YOLO mode is on: agent requests run without approval (startup flag).':'Agent statements that are not already allowed open an approval prompt.';
   const warning=[s.runtimeSettingsWarning,s.approvalSettingsWarning].filter(Boolean).join(' ');$('settings-overridden').hidden=!warning;$('settings-overridden').textContent=warning;
   await loadSkills();
   try{
@@ -274,7 +274,7 @@ $('skills-install-all').onclick=safe(()=>skillAction('install','all',null,false)
 // ---- Startup ----------------------------------------------------------------------------------
 async function initialize(){
   const session=await api('/bootstrap','POST',{});csrf=session.csrf;
-  $('yolo-warning').hidden=session.approvalMode!=='yolo';
+  $('yolo-warning').hidden=!session.yolo;
   installApprovalUI({api,button:$('agent-approvals')});
   installDriverDownloadSettings({api,toast});
   const section=location.hash.slice(1);

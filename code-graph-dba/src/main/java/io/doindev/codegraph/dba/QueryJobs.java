@@ -219,6 +219,7 @@ final class QueryJobs implements AutoCloseable {
                 ObjectNode result=Profiles.JSON.createObjectNode();ArrayNode results=result.putArray("results");long affected=0;int remaining=job.rowLimit;
                 JsonNode parameters=request.path("parameters");List<SqlScript.Unit> units=agentUnits(job,c,request,parameters.size());result.put("statementCount",units.size());int parameterOffset=0,count=0;
                 for(SqlScript.Unit unit:units){
+                count=0;
                 try(PreparedStatement statement=c.prepareStatement(unit.sql())){
                     job.statement=statement;statement.setQueryTimeout(config.timeoutSeconds());statement.setFetchSize(64);statement.setMaxRows(job.rowLimit+1);
                     for(int i=0;i<unit.parameters();i++)statement.setObject(i+1,Profiles.JSON.convertValue(parameters.get(parameterOffset+i),Object.class));
@@ -282,8 +283,10 @@ final class QueryJobs implements AutoCloseable {
         if(!scope.path("vendor").asText().equals("postgresql"))return;
         // PostgreSQL implicitly searches pg_catalog/pg_temp even after setSchema. Resolve
         // unqualified references through the real session, then verify their actual schema.
-        var operation=ReusableOperation.classify(request.path("sql").asText(),scope);
-        for(var reference:operation.references()){
+        List<String> statements=new ArrayList<>();
+        if(request.has("scriptUnits"))request.path("scriptUnits").forEach(unit->statements.add(unit.asText()));else statements.add(request.path("sql").asText());
+        for(String statementSql:statements)
+        for(var reference:ReusableOperation.classify(statementSql,scope).references()){
             if(job.cancelled)throw new CancellationException();
             String quoted="\""+reference.name().replace("\"","\"\"")+"\"";
             if(reference.qualified())quoted="\""+scope.path("schema").asText().replace("\"","\"\"")+"\"."+quoted;
@@ -294,6 +297,8 @@ final class QueryJobs implements AutoCloseable {
             }
         }
     }
+    /** Engines verifyReusableTarget can check (Oracle additionally needs 19c or later at run time). */
+    static boolean verifiableTarget(String vendor){return Set.of("postgresql","mysql","mariadb","h2","oracle").contains(vendor);}
     private static void verifyReusableTarget(Connection c,JsonNode scope,Job job)throws SQLException{
         String product=c.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT),vendor=scope.path("vendor").asText();
         boolean supported=switch(vendor){case "postgresql"->product.equals("postgresql");case "mysql"->product.contains("mysql");case "mariadb"->product.contains("mariadb")||product.contains("mysql");case "h2"->product.equals("h2");case "oracle"->product.contains("oracle")&&c.getMetaData().getDatabaseMajorVersion()>=19;default->false;};
@@ -376,6 +381,11 @@ final class QueryJobs implements AutoCloseable {
     static final long AGENT_RESERVATION=2L<<20;
     /** Splits approved agent SQL like the editor does, so every engine runs scripts statement by statement. */
     private static List<SqlScript.Unit> agentUnits(Job job,Connection c,JsonNode request,int parameterCount)throws Exception{
+        if(request.has("scriptUnits")){
+            // A script authorized statement by statement runs exactly the statements that were checked.
+            List<SqlScript.Unit> checked=new ArrayList<>();for(JsonNode unit:request.path("scriptUnits"))checked.add(new SqlScript.Unit(checked.size()+1,unit.asText(),0));
+            return checked;
+        }
         String sql=request.path("readExecutionSql").asText(request.path("sql").asText());
         List<SqlScript.Unit> single=List.of(new SqlScript.Unit(1,sql,parameterCount));
         if(request.has("readExecutionSql"))return single;
@@ -412,7 +422,10 @@ final class QueryJobs implements AutoCloseable {
     ObjectNode describe(String owner,String id,String database,String schema,String object){
         if(schema!=null&&schema.length()>128||object!=null&&object.length()>128||database!=null&&database.length()>128)throw new IllegalArgumentException("Identifier too long (maximum 128 characters)");
         return targeted(owner,id,database,null,(job,c)->{
-            DatabaseMetaData m=c.getMetaData();String catalog=database!=null&&!database.isBlank()?database:c.getCatalog();int limit=Math.max(50,Math.min(1000,job.rowLimit*5)),bytes=job.byteLimit/4;
+            DatabaseMetaData m=c.getMetaData();
+            // MySQL/MariaDB call a database a schema but JDBC reports it as the catalog and ignores schemaPattern.
+            boolean mysql=MysqlDialect.supports(ExplainPlans.engine(m));
+            String catalog=database!=null&&!database.isBlank()?database:mysql&&schema!=null&&!schema.isBlank()?schema:c.getCatalog();int limit=Math.max(50,Math.min(1000,job.rowLimit*5)),bytes=job.byteLimit/4;
             ObjectNode out=Profiles.JSON.createObjectNode();
             if(schema==null||schema.isBlank()){
                 out.put("level","schemas");try(ResultSet rs=m.getSchemas()){out.set("schemas",rows(rs,limit,bytes));}

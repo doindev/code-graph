@@ -195,7 +195,12 @@ public final class DbaRuntime implements AutoCloseable {
             if(path.equals("/api/dba/skills")){
                 SkillSource source=skills;if(source==null){json(x,404,Map.of("error","Agent skill management is not available in this server"));return;}
                 // Project scope is addressed by registered repository id only, never by a raw browser-supplied path.
-                java.util.function.Function<String,java.nio.file.Path> project=id->id==null||id.isBlank()?null:java.nio.file.Path.of(repositories.get(id).orElseThrow(()->new IllegalArgumentException("Unknown repository")).path("path").asText());
+                java.util.function.Function<String,java.nio.file.Path> project=id->{
+                    if(id==null||id.isBlank())return null;
+                    JsonNode repository=repositories.get(id).orElseThrow(()->new IllegalArgumentException("Unknown repository"));
+                    String directory=repository.path("path").asText("");
+                    if(directory.isBlank())throw new IllegalArgumentException("Repository "+repository.path("name").asText("")+" has no directory yet; set its path in Repositories before installing the skill there");
+                    return java.nio.file.Path.of(directory);};
                 if(method.equals("GET")){json(x,200,source.status(project.apply(query(x).get("repositoryId"))));return;}
                 if(method.equals("POST")){JsonNode b=body(x);String action=b.path("action").asText();if(!Set.of("install","uninstall").contains(action))throw new IllegalArgumentException("action must be install or uninstall");
                     json(x,200,source.apply(action,b.path("clients").asText("all"),project.apply(b.path("repositoryId").asText(null)),b.path("force").asBoolean(false)));return;}
@@ -361,6 +366,7 @@ public final class DbaRuntime implements AutoCloseable {
                 if(target.repository()!=null)input.put("repositoryName",target.repository().path("name").asText(""));
                 input.set("parameters",args.has("parameters")?args.path("parameters"):Profiles.JSON.createArrayNode());
                 String database=optional(args,"database"),schema=defaultSchema(args,target);
+                if(database==null&&optional(args,"schema")==null)input.put("targetDefaults",true);
                 if(database==null||schema==null){String[] current=currentTarget(id,target);if(database==null)database=current[0];if(schema==null)schema=current[1];}
                 if(database!=null)input.put("database",database);if(schema!=null)input.put("schema",schema);
                 if(operation.equals("dba_execute")&&args.has("autoCommit"))input.put("autoCommit",args.path("autoCommit").asBoolean(false));
@@ -387,7 +393,10 @@ public final class DbaRuntime implements AutoCloseable {
             try{catalog=c.getCatalog();}catch(java.sql.SQLException|AbstractMethodError ignored){}
             try{schema=c.getSchema();}catch(java.sql.SQLException|AbstractMethodError ignored){}
         }catch(java.sql.SQLException e){return new String[2];}
-        if(catalog==null||catalog.isBlank())catalog=schema;
+        // Only MySQL/MariaDB (databaseTerm=SCHEMA) name the database as the schema. Elsewhere, for example
+        // Oracle, a missing catalog means "connection default", never the user's schema.
+        if((catalog==null||catalog.isBlank())&&Set.of("mysql","mariadb").contains(target.profile().path("templateId").asText("")))catalog=schema;
+        if(catalog!=null&&catalog.isBlank())catalog=null;
         String[] found={catalog,schema};currentTargets.keySet().removeIf(k->k.startsWith(id+"#"));currentTargets.put(key,found);return found;
     }
     private static String defaultSchema(JsonNode args,AgentCalls.Target target){String schema=optional(args,"schema");if(schema==null){String saved=target.profile().path("defaultSchema").asText("");return saved.isBlank()?null:saved;}return schema;}

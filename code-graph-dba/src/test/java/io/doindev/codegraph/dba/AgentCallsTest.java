@@ -138,6 +138,32 @@ class AgentCallsTest {
         }
     }
 
+    @Test void scriptsOfStatementsWithSavedRulesRunAndLongScriptsComplete() throws Exception {
+        decisions.add("approve_once");
+        assertEquals("ok", call("dba_execute", sql("CREATE TABLE PUBLIC.T(ID INT)")).path("status").asText());
+        for (int i = 1; i <= 2; i++) {
+            decisions.add(ReusableApprovals.EXACT);
+            JsonNode granted = call("dba_execute", sql("INSERT INTO PUBLIC.T VALUES (" + i + ")"));
+            assertEquals("ok", granted.path("status").asText(), granted.toPrettyString());
+        }
+        int before = prompts.get();
+        JsonNode script = call("dba_execute", sql("INSERT INTO PUBLIC.T VALUES (1); INSERT INTO PUBLIC.T VALUES (2)"));
+        assertEquals("ok", script.path("status").asText(), script.toPrettyString());
+        assertEquals(before, prompts.get(), "each statement matches its own Always allow rule");
+        assertEquals("Every statement is covered by a saved rule", script.path("approval").path("rule").asText(), script.toPrettyString());
+
+        // More than 64 statements: the result cap is per statement, so the whole script runs.
+        StringBuilder bulk = new StringBuilder();
+        for (int i = 0; i < 70; i++) bulk.append("INSERT INTO PUBLIC.T VALUES (").append(100 + i).append(");\n");
+        decisions.add("approve_once");
+        JsonNode many = call("dba_execute", sql(bulk.toString()));
+        assertEquals("ok", many.path("status").asText(), many.toPrettyString());
+        assertEquals(70, many.path("statementCount").asInt(), many.toPrettyString());
+        decisions.add("approve_once");
+        JsonNode count = call("dba_execute", sql("SELECT COUNT(*) FROM PUBLIC.T"));
+        assertEquals(74, count.path("results").get(0).path("rows").get(0).get(0).asInt(), count.toPrettyString());
+    }
+
     @Test void describeAndTestRunWithoutPromptsAndBlockedWritesFailFast() throws Exception {
         decisions.add("approve_once");
         call("dba_execute", sql("CREATE TABLE PUBLIC.CUSTOMERS(ID INT PRIMARY KEY, EMAIL VARCHAR(80))"));

@@ -33,6 +33,14 @@ class ReadPermissionVendorIntegrationTest {
                 var options=Profiles.JSON.createObjectNode();options.set("readGrant",grant);
                 q.decide("human",pending.path("id").asText(),ReadPermissions.ACTION,true,options);
                 var complete=finish(q,agent,pending);assertEquals("2",complete.path("job").path("result").path("results").get(0).path("rows").get(0).get(0).asText());
+                // A script whose statements are all SELECTs inside the permission runs without review, read-only and
+                // reference-checked like one SELECT; a write in the script is never covered by SELECT permissions.
+                var script=q.request(agent,"one",request(id,database,schema,"SELECT id FROM "+items+" ORDER BY id; SELECT name FROM "+items+" WHERE id=1"));
+                assertEquals("Every statement is a SELECT within your SELECT permissions",script.path("authorizationReason").asText(),script.toString());
+                var scriptDone=finish(q,agent,script);assertEquals(2,scriptDone.path("job").path("result").path("statementCount").asInt(),scriptDone.toString());
+                assertEquals("First",scriptDone.path("job").path("result").path("results").get(1).path("rows").get(0).get(0).asText(),scriptDone.toString());
+                var mixed=q.request(agent,"one",request(id,database,schema,"SELECT id FROM "+items+"; DELETE FROM "+items));
+                assertEquals("awaiting_approval",mixed.path("state").asText(),mixed.toString());q.cancel(agent,mixed.path("id").asText());
                 var secondSession=q.request(agent,"two",request(id,database,schema,"SELECT id FROM "+items));assertEquals("awaiting_approval",secondSession.path("state").asText());q.cancel(agent,secondSession.path("id").asText());
                 for(String sql:List.of("WITH x AS (SELECT id FROM "+items+") SELECT id FROM x UNION ALL SELECT id FROM "+items,
                     "SELECT COALESCE(name,'empty'), ABS(id), amount FROM "+items+" ORDER BY id","SELECT id, SUM(amount) FROM "+items+" GROUP BY id HAVING SUM(amount)>0")){

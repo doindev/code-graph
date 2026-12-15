@@ -146,6 +146,8 @@ public final class CodeGraphMcpServer implements AutoCloseable {
             ToolResponse response = tool instanceof DbaMcpTools.AgentTool agent
                     ? agent.execute((String)exchange.transportContext().get(DbaMcpTools.PRINCIPAL), (String)exchange.transportContext().get(DbaMcpTools.SESSION),
                             withClientRoot(exchange, tool.spec().name(), MAPPER.valueToTree(request.arguments())), progress(exchange, request.progressToken()))
+                    : tool instanceof DbaMcpTools.RecentFailuresTool failures
+                    ? failures.execute((String)exchange.transportContext().get(DbaMcpTools.PRINCIPAL), loggedSession(exchange), MAPPER.valueToTree(request.arguments()))
                     : execute(tool, request.arguments());
             if (!response.error() && java.util.Set.of("index_status", "get_workspace_context").contains(tool.spec().name()) && identity.get() != null) {
                 try {
@@ -159,8 +161,7 @@ public final class CodeGraphMcpServer implements AutoCloseable {
             var observer = recorder;
             if (observer != null) {
                 var client = exchange.getClientInfo();
-                String session = exchange.transportContext().get(DbaMcpTools.SESSION) instanceof String s && !s.isBlank() ? s : exchange.sessionId();
-                response = observer.completed(tool.spec().name(), MAPPER.valueToTree(request.arguments()), session,
+                response = observer.completed(tool.spec().name(), MAPPER.valueToTree(request.arguments()), loggedSession(exchange),
                         client == null ? null : client.name(), client == null ? null : client.version(),
                         startedMs, (System.nanoTime() - startedNanos) / 1_000_000, response);
             }
@@ -174,6 +175,11 @@ public final class CodeGraphMcpServer implements AutoCloseable {
                     List.of((McpSchema.Content) new McpSchema.TextContent(response.json())),
                     response.error(), structured, null);
         });
+    }
+
+    /** The session the activity log records a call under (hashed before it is stored). */
+    private static String loggedSession(io.modelcontextprotocol.server.McpSyncServerExchange exchange) {
+        return exchange.transportContext().get(DbaMcpTools.SESSION) instanceof String s && !s.isBlank() ? s : exchange.sessionId();
     }
 
     static ToolResponse execute(GraphTool tool, Object arguments) {
