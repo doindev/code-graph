@@ -53,7 +53,9 @@ class DeadCodeAndScoreTest {
         nodes.add(fn(fnId("core/src/Orphan.java", "Orphan.unused")));
         // selfish: referenced only from its own file
         nodes.add(fn(fnId("core/src/Selfish.java", "Selfish.helper")));
-        nodes.add(fn(fnId("core/src/Selfish.java", "Selfish.user")));
+        // a private method nothing calls: what only it uses is dead too
+        nodes.add(new Node(fnId("core/src/Selfish.java", "Selfish.user"), NodeKind.FUNCTION, "user", "user()",
+                new SourceSpan("core/src/Selfish.java", 1, 1, 5, 1), Metrics.NONE, Map.of("java.private", "true")));
         edges.add(new Edge(fnId("core/src/Selfish.java", "Selfish.user"),
                 fnId("core/src/Selfish.java", "Selfish.helper"), EdgeKind.CALLS));
         // entry point by name

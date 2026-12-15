@@ -59,6 +59,7 @@ final class JavaSemanticHints implements SemanticHints {
             a.put("java.parents",String.join("\t",parents));
             a.put("java.parameters",String.join("\t",parameterNames(node)));
             a.put("java.interface",String.valueOf(kind.equals("interface_declaration")));
+            a.put("java.enum",String.valueOf(kind.equals("enum_declaration")));
             a.put("java.final",String.valueOf(modifier(node,"final")||kind.equals("record_declaration")||kind.equals("enum_declaration")));
             declarations.put(node.getStartByte(),Map.copyOf(a));
             scope=new Scope(scope,owner);
@@ -81,6 +82,7 @@ final class JavaSemanticHints implements SemanticHints {
             a.put("java.visibility",modifier(node,"public")?"public":modifier(node,"protected")?"protected":modifier(node,"private")?"private":"package");
             a.put("java.abstract",String.valueOf(modifier(node,"abstract")||field(node,"body")==null));
             a.put("java.final",String.valueOf(modifier(node,"final")));
+            a.put("java.override",String.valueOf(modifier(node,"@Override")||modifier(node,"@java.lang.Override")));
             a.put("java.varargs",String.valueOf(children(field(node,"parameters")).stream().anyMatch(p->p.getType().equals("spread_parameter"))));
             declarations.put(node.getStartByte(),Map.copyOf(a));
             for(TSNode p:children(field(node,"parameters"))) parameter(p,scope);
@@ -111,6 +113,18 @@ final class JavaSemanticHints implements SemanticHints {
             calls.put(callKey(node), new CallContext(scope.owner,
                     kind.equals("object_creation_expression")?ValueHint.of("type",text(field(node,"type"))):value.receiver(),
                     value.arguments(),kind.equals("object_creation_expression")));
+        }
+        if(kind.equals("explicit_constructor_invocation")) {
+            // this(...) / super(...) inside a constructor: a call to a constructor of this type or its superclass
+            ValueHint target=text(field(node,"constructor")).equals("super")?ValueHint.of("super",scope.owner):ValueHint.of("type",scope.owner);
+            calls.put(callKey(node),new CallContext(scope.owner,target,arguments(node,scope,0),true));
+        }
+        if(kind.equals("method_reference")) {
+            // Foo::bar, this::bar, value::bar, Foo::new — the target's receiver; arity is unknown
+            TSNode target=children(node).isEmpty()?null:children(node).getFirst();
+            ValueHint receiver=target!=null&&Set.of("type_identifier","scoped_type_identifier","generic_type").contains(target.getType())
+                    ?ValueHint.of("type",scopedType(text(target),scope)):expression(target,scope,0);
+            calls.put(callKey(node),new CallContext(scope.owner,receiver,List.of(),text(node).trim().endsWith("::new")));
         }
         for(TSNode child:children(node)) visit(child,scope);
     }

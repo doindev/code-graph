@@ -113,6 +113,22 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
         return List.of();
     }
 
+    /**
+     * The type a node names when it is used, not declared, in code (a field, parameter or return type, a
+     * generic argument, a cast, a static receiver such as {@code Foo.bar()}, an annotation). Recorded as a
+     * {@link RefKind#TYPE_REF} from the enclosing symbol so type usage counts as a reference. Return null
+     * for every other node, including supertype clauses, which {@link #supertypesOf} already reports.
+     * A non-null result ends the walk below that node. Default: none.
+     */
+    protected String typeReferenceOf(TSNode node, Src src) {
+        return null;
+    }
+
+    /** Whether a used type certainly comes from outside the project (for example an explicit JDK import). */
+    protected boolean externalTypeReference(String name, List<String> imports) {
+        return false;
+    }
+
     /** Qualified-name prefix for top-level declarations (java package); default empty. */
     protected String packagePrefix(TSNode root, Src src) {
         return "";
@@ -174,6 +190,7 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
         final List<Edge> localEdges = new ArrayList<>();
         final List<RawRef> rawRefs = new ArrayList<>();
         final Set<String> seenIds = new HashSet<>();
+        final Set<String> seenTypeRefs = new HashSet<>();
         final SemanticHints hints;
         final Map<NodeId, int[]> typeCounters = new HashMap<>(); // [methodCount, fieldCount]
         String packagePrefix = "";
@@ -201,9 +218,23 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
                     visitCall(child, scope);
                     visit(child, scope); // nested calls in arguments
                 } else {
-                    visit(child, scope);
+                    String typeRef = typeReferenceOf(child, src);
+                    if (typeRef == null) {
+                        visit(child, scope);
+                    } else {
+                        visitTypeReference(child, typeRef, scope);
+                    }
                 }
             }
+        }
+
+        /** One reference per enclosing symbol and type name: usage counts, not occurrences, matter here. */
+        private void visitTypeReference(TSNode node, String name, Scope scope) {
+            if (name.isBlank() || externalTypeReference(name, imports)
+                    || !seenTypeRefs.add(scope.owner().value() + '\n' + name)) {
+                return;
+            }
+            rawRefs.add(new RawRef(scope.owner(), RefKind.TYPE_REF, name, null, -1, src.span(node), "identifier_token"));
         }
 
         private void visitTypeDeclaration(TSNode decl, Scope scope) {
