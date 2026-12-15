@@ -71,7 +71,6 @@
     <module>code-graph-tools</module>
     <module>code-graph-mcp</module>
     <module>code-graph-store-h2</module>
-    <module>code-graph-store-neo4j</module>
     <module>code-graph-store-arangodb</module>
     <module>code-graph-linker</module>
     <module>code-graph-viz</module>
@@ -88,7 +87,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <junit.version>5.11.4</junit.version>
     <jackson.version>2.22.4</jackson.version>
-    <!-- 4.2 for lettuce and the Neo4j driver; the ArangoDB store overrides it with 4.1 for vert.x. -->
+    <!-- 4.2 for lettuce; the ArangoDB store overrides it with 4.1 for vert.x. -->
     <netty.version>4.2.22.Final</netty.version>
     <plexus-utils.version>3.6.4</plexus-utils.version>
     <testcontainers.version>1.21.3</testcontainers.version>
@@ -96,7 +95,6 @@
     <mcp.version>2.0.0</mcp.version>
     <h2.version>2.4.240</h2.version>
     <sqlite-jdbc.version>3.53.4.0</sqlite-jdbc.version>
-    <neo4j-driver.version>6.2.0</neo4j-driver.version>
     <arangodb-driver.version>7.26.0</arangodb-driver.version>
   </properties>
 

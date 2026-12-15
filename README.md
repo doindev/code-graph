@@ -28,7 +28,7 @@ large text codebases into a queryable **code property graph** so AI agents can a
   retaining JavaScript/TypeScript interoperability and explicit coverage limitations.
 - **Fast in-memory queries by default**: lock-free reads via generation-swapped immutable state.
   Opt-in [hybrid graph storage](docs/hybrid-graph-storage.md) pages graph records from session-only
-  disk storage using a shared bounded cache. H2 SQL, Neo4j and ArangoDB remain separate mirrors.
+  disk storage using a shared bounded cache. H2 SQL and ArangoDB remain separate mirrors.
 - **Incremental background indexing**: a file watcher re-parses only changed files and patches
   the graph atomically. Hybrid mode uses bounded copy-on-write updates; directory/ignore-rule
   changes and watcher overflow fall back to staged rebuilds.
@@ -86,7 +86,7 @@ offering skills for detected connections; neither step grants tool permissions.
 | `code-graph-mcp-http` | Streamable-HTTP MCP server on embedded Jetty 12 (Docker-ready) |
 | `code-graph-viz` | Embedded 3D visualization: drill-down, ego networks, galaxy view (vendored WebGL, no CDN) |
 | `code-graph-dba` | Opt-in local JDBC administration preview; native vault adapters, isolated pools and bounded reads |
-| `code-graph-store-h2` / `-neo4j` | Durable graph-mirror adapters for custom integrations |
+| `code-graph-store-h2` | Durable graph-mirror adapter for custom integrations |
 | `code-graph-store-arangodb` | ArangoDB dependency scaffolding; no standard-server configuration |
 | `code-graph-linker` | Cross-language HTTP-route linking (`INVOKES_REMOTE` edges) |
 | `code-graph-cli` | Headless CI runner: diff-scoped risk reports, GitHub/GitLab posting, gating exit codes |
@@ -794,9 +794,9 @@ temporary mount rather than a memory-backed tmpfs if the goal is offloading RAM.
 limits and swap policies are deployment settings, not `--graph-memory`.
 
 Custom applications can supply MCP transports through `CodeGraphMcpServer.serve(...)` and
-provide workspace/control objects programmatically. H2 SQL and Neo4j `GraphStore` mirror
-adapters are separate library integrations (database path/JDBC URL or driver/URI/auth);
-they are not selectable through the server's `--graph-storage` flag. The ArangoDB module
+provide workspace/control objects programmatically. The H2 SQL `GraphStore` mirror
+adapter is a separate library integration (database path/JDBC URL);
+it is not selectable through the server's `--graph-storage` flag. The ArangoDB module
 currently provides dependency scaffolding, not a configurable server backend. No database
 mirror URL/password settings exist in the standard server's JSON, environment or UI.
 

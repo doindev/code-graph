@@ -2,7 +2,7 @@ package io.doindev.codegraph.store;
 
 /**
  * Durable graph persistence SPI. The in-memory graph is the sole query engine; store
- * implementations (snapshot file, H2, Neo4j, ArangoDB) are write-through mirrors that consume
+ * implementations (snapshot file, H2, ArangoDB) are write-through mirrors that consume
  * the same ordered {@link GraphDelta} stream — typically drained from a bounded queue on one
  * virtual thread per store so a slow mirror never stalls indexing.
  */
