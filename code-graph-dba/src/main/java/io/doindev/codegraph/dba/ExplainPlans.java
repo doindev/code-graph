@@ -61,7 +61,7 @@ final class ExplainPlans {
         job.progress="Collecting estimated plan (query rows are not executed)";
         try {
             raw=switch(adapter.protocol) {
-                case "native" -> id.equals("hsqldb")&&!values.isEmpty()?query(job,c,adapter.command+literalParameters(sql,values),none()):query(job,c,adapter.command+sql,values);
+                case "native" -> id.equals("hsqldb")&&!values.isEmpty()?query(job,c,adapter.command+SelectSql.withLiterals(sql,values),none()):query(job,c,adapter.command+sql,values);
                 case "showplan" -> showplan(job,c,sql,values);
                 case "oracle","hana","db2","db2-zos" -> planTable(job,c,adapter.protocol,sql,values);
                 case "firebird" -> firebird(job,c,sql,values,loader);
@@ -75,7 +75,6 @@ final class ExplainPlans {
         ArrayNode columns=out.putArray("columns");for(JsonNode name:raw.path("columns"))columns.addObject().put("id","c"+columns.size()).put("label",name.asText()).put("type","PLAN").put("jdbcType",Types.VARCHAR);
         out.set("rows",raw.path("rows"));out.put("rowCount",raw.path("rows").size()).put("analysis","Estimated plan only. No query rows were executed.");return out;
     }
-    static String literalParameters(String sql,JsonNode values){ObjectNode input=Profiles.JSON.createObjectNode().put("sql",sql).put("action","refresh");input.set("parameters",values);return GridSql.prepare(input).path("displaySql").asText();}
     static ObjectNode query(QueryJobs.Job job,Connection c,String sql,JsonNode values)throws Exception {
         if(job.cancelled)throw new java.util.concurrent.CancellationException();
         try(PreparedStatement st=c.prepareStatement(sql)){job.statement=st;st.setQueryTimeout(job.remainingSeconds());bind(st,values);try(ResultSet rs=st.executeQuery()){return raw(rs,job.byteLimit/3,Math.min(4096,job.rowLimit));}}finally{job.statement=null;}

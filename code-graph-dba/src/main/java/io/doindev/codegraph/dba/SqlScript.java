@@ -106,12 +106,7 @@ final class SqlScript {
     }
     private static String dollarTag(String s,int at){int end=s.indexOf('$',at+1);if(end<0)return null;String name=s.substring(at+1,end);if(!name.matches("[A-Za-z_][A-Za-z0-9_]*|"))return null;return s.substring(at,end+1);}
     private static int parameters(String sql){int[] count={0};State state=new State();scan(sql,0,sql.length(),state,(i,c)->{if(c=='?')count[0]++;});return count[0];}
-    /** Rebind the parser's temporary numbered markers without touching strings/comments/identifiers. */
-    static GridSql.Edit bindIndexed(String sql,com.fasterxml.jackson.databind.JsonNode values){
-        StringBuilder text=new StringBuilder();var ordered=Profiles.JSON.createArrayNode();int[] end={0};State state=new State();
-        scan(sql,0,sql.length(),state,(at,c)->{if(c!='?')return;int stop=at+1;while(stop<sql.length()&&Character.isDigit(sql.charAt(stop)))stop++;if(stop==at+1)throw new IllegalArgumentException("Unresolved JDBC marker");int index=Integer.parseInt(sql.substring(at+1,stop))-1;if(index<0||index>=values.size())throw new IllegalArgumentException("Unresolved JDBC value");text.append(sql,end[0],at).append('?');end[0]=stop;ordered.add(values.get(index));});
-        text.append(sql,end[0],sql.length());return new GridSql.Edit(text.toString(),ordered);
-    }
+    /** Replaces the parser's numbered markers (?1, ?2) with literal values without touching strings/comments/identifiers. */
     static String displayIndexed(String sql,com.fasterxml.jackson.databind.JsonNode values){
         StringBuilder text=new StringBuilder();int[] end={0};State state=new State();
         scan(sql,0,sql.length(),state,(at,c)->{if(c!='?')return;int stop=at+1;while(stop<sql.length()&&Character.isDigit(sql.charAt(stop)))stop++;int index=Integer.parseInt(sql.substring(at+1,stop))-1;var value=values.get(index);String literal=value.isObject()?OracleSql.displayInput(value):value.isNull()?"NULL":value.isBoolean()?value.asText().toUpperCase(Locale.ROOT):value.isNumber()?value.asText():"'"+value.asText().replace("'","''")+"'";text.append(sql,end[0],at).append(literal);end[0]=stop;});

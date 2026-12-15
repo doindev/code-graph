@@ -164,6 +164,77 @@ class AgentCallsTest {
         assertEquals(74, count.path("results").get(0).path("rows").get(0).get(0).asInt(), count.toPrettyString());
     }
 
+    @SuppressWarnings("unchecked") <T> T field(String name) throws Exception { var f = DbaRuntime.class.getDeclaredField(name); f.setAccessible(true); return (T) f.get(runtime); }
+    String connectionId(String name) { for (JsonNode p : runtime.profiles().list()) if (p.path("name").asText().equals(name)) return p.path("id").asText(); throw new AssertionError(name); }
+
+    @Test void exactRulesWorkOnEnginesWithoutAVerifiedTargetCheck() throws Exception {
+        // A generic (custom) template cannot have its target verified; an exact rule re-runs the approved statement.
+        var repo = runtime.repositories().list().get(0).path("id").asText();
+        runtime.profiles().put(null, new DbaTest().input().put("templateId", "custom").put("name", "generic").put("url", "jdbc:h2:mem:" + database + ";DB_CLOSE_DELAY=-1")
+                .put("driverClass", "org.h2.Driver").put("readOnly", false).put("repositoryId", repo).put("environment", "DEV"));
+        ObjectNode create = Profiles.JSON.createObjectNode().put("connection", "generic").put("sql", "CREATE TABLE PUBLIC.G(ID INT)");
+        decisions.add("approve_once");
+        assertEquals("ok", call("dba_execute", create).path("status").asText());
+        ObjectNode insert = Profiles.JSON.createObjectNode().put("connection", "generic").put("sql", "INSERT INTO PUBLIC.G VALUES (1)");
+        decisions.add(ReusableApprovals.EXACT);
+        JsonNode first = call("dba_execute", insert);
+        assertEquals("ok", first.path("status").asText(), first.toPrettyString());
+        int before = prompts.get();
+        JsonNode again = call("dba_execute", insert.deepCopy());
+        assertEquals("ok", again.path("status").asText(), again.toPrettyString());
+        assertEquals("allowed_by_rule", again.path("approval").path("decision").asText(), again.toPrettyString());
+        assertEquals(before, prompts.get());
+    }
+
+    @Test void legacyConnectionReadPoliciesApplyWhenTheServerFillsInTheTarget() throws Exception {
+        decisions.add("approve_once");
+        assertEquals("ok", call("dba_execute", sql("CREATE TABLE PUBLIC.L(ID INT)")).path("status").asText());
+        AgentAccess agents = field("agents");
+        var entries = AgentAccess.class.getDeclaredField("entries"); entries.setAccessible(true);
+        ObjectNode next = ((ObjectNode) entries.get(agents)).deepCopy();
+        ((ObjectNode) next.path(principal)).withArray("readPolicies").addObject().put("id", UUID.randomUUID().toString()).put("scope", "connection")
+                .put("connectionId", connectionId("orders")).put("capability", "query").put("enabled", true);
+        entries.set(agents, next);
+        int before = prompts.get();
+        JsonNode read = call("dba_execute", sql("SELECT ID FROM PUBLIC.L"));
+        assertEquals("ok", read.path("status").asText(), read.toPrettyString());
+        assertEquals(before, prompts.get(), "a connection-wide read policy covers a read with no named target");
+        decisions.add("reject");
+        JsonNode named = call("dba_execute", sql("SELECT ID FROM PUBLIC.L").put("schema", "PUBLIC"));
+        assertEquals("denied", named.path("status").asText(), "an explicitly named target still needs review: " + named);
+    }
+
+    @Test void yoloAcceptsRequestsWithoutAnExplicitTarget() throws Exception {
+        JsonNode profile = runtime.profiles().get(connectionId("orders"));
+        ObjectNode input = Profiles.JSON.createObjectNode().put("connectionId", connectionId("orders")).put("connectionName", "orders");
+        JsonNode scope = new AgentAuthorization(true, root).scope(profile, input);
+        assertEquals("PUBLIC", scope.path("schema").asText(), scope.toString());
+        assertThrows(IllegalArgumentException.class, () -> new AgentAuthorization(true, root).scope(profile, input.deepCopy().put("connectionName", "other")));
+    }
+
+    @Test void onlyMysqlAndMariadbUseTheSchemaAsTheDefaultDatabase() {
+        assertEquals("shop", DbaRuntime.defaultCatalog("mysql", null, "shop"));
+        assertEquals("shop", DbaRuntime.defaultCatalog("mariadb", "", "shop"));
+        assertNull(DbaRuntime.defaultCatalog("oracle", null, "APP_USER"), "Oracle has no catalog; the user's schema is not a database");
+        assertNull(DbaRuntime.defaultCatalog("postgresql", " ", "public"));
+        assertEquals("orders", DbaRuntime.defaultCatalog("postgresql", "orders", "public"));
+    }
+
+    @Test void skillsInstallOnlyIntoARepositoryWithADirectory() throws Exception {
+        assertNull(runtime.skillProject(null));
+        String withPath = runtime.repositories().list().get(0).path("id").asText();
+        assertEquals(work.toRealPath(), runtime.skillProject(withPath).toRealPath());
+        // A repository migrated from an old binding has no directory until its project is loaded.
+        var bindings = Profiles.JSON.createArrayNode();
+        String migrated = Repositories.id("never-loaded");
+        String unassigned = runtime.profiles().put(null, new DbaTest().input().put("name", "legacy")).path("id").asText();
+        bindings.addObject().put("projectId", migrated).put("projectName", "legacy-app").put("connectionId", unassigned).put("environment", "local");
+        assertEquals(1, RepositoryMigration.fromBindings(runtime.repositories(), runtime.profiles(), bindings));
+        var refused = assertThrows(IllegalArgumentException.class, () -> runtime.skillProject(migrated));
+        assertTrue(refused.getMessage().contains("has no directory yet"), refused.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> runtime.skillProject(UUID.randomUUID().toString()));
+    }
+
     @Test void describeAndTestRunWithoutPromptsAndBlockedWritesFailFast() throws Exception {
         decisions.add("approve_once");
         call("dba_execute", sql("CREATE TABLE PUBLIC.CUSTOMERS(ID INT PRIMARY KEY, EMAIL VARCHAR(80))"));

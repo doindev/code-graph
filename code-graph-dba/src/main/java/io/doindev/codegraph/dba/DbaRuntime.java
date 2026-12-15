@@ -195,12 +195,7 @@ public final class DbaRuntime implements AutoCloseable {
             if(path.equals("/api/dba/skills")){
                 SkillSource source=skills;if(source==null){json(x,404,Map.of("error","Agent skill management is not available in this server"));return;}
                 // Project scope is addressed by registered repository id only, never by a raw browser-supplied path.
-                java.util.function.Function<String,java.nio.file.Path> project=id->{
-                    if(id==null||id.isBlank())return null;
-                    JsonNode repository=repositories.get(id).orElseThrow(()->new IllegalArgumentException("Unknown repository"));
-                    String directory=repository.path("path").asText("");
-                    if(directory.isBlank())throw new IllegalArgumentException("Repository "+repository.path("name").asText("")+" has no directory yet; set its path in Repositories before installing the skill there");
-                    return java.nio.file.Path.of(directory);};
+                java.util.function.Function<String,java.nio.file.Path> project=this::skillProject;
                 if(method.equals("GET")){json(x,200,source.status(project.apply(query(x).get("repositoryId"))));return;}
                 if(method.equals("POST")){JsonNode b=body(x);String action=b.path("action").asText();if(!Set.of("install","uninstall").contains(action))throw new IllegalArgumentException("action must be install or uninstall");
                     json(x,200,source.apply(action,b.path("clients").asText("all"),project.apply(b.path("repositoryId").asText(null)),b.path("force").asBoolean(false)));return;}
@@ -216,7 +211,7 @@ public final class DbaRuntime implements AutoCloseable {
             if(path.equals("/api/dba/repositories")||path.startsWith("/api/dba/repositories/")){handleRepositories(x,path,method);return;}
             if(path.matches("/api/dba/connections/[0-9a-fA-F-]{36}/assignment")&&method.equals("PUT")){JsonNode b=body(x);String id=path.split("/")[4];String repo=b.path("repositoryId").asText("");if(repositories.get(repo).isEmpty())throw new IllegalArgumentException("Choose a registered repository");json(x,200,profiles.assign(id,repo,Profiles.text(b,"environment",16)));return;}
             if(path.equals("/api/dba/settings")){
-                if(method.equals("PUT")){JsonNode b=body(x);if(b.has("yolo")||b.has("approvalMode")||b.has("effectiveApprovalBehavior"))throw new IllegalArgumentException("Authorization mode is startup-only");DbaConfig next=new DbaConfig(config.directory(),b.has("memory")?DbaConfig.budget(b.path("memory").asText()):config.memoryBytes(),b.path("concurrency").asInt(config.concurrency()),b.path("uiRows").asInt(config.uiRows()),b.path("agentRows").asInt(config.agentRows()),b.path("timeoutSeconds").asInt(config.timeoutSeconds()),b.path("decisionTimeoutSeconds").asInt(config.decisionTimeoutSeconds()),config.approvalMode(),config.yolo(),config.driverDownloads(),b.path("compareTimeoutSeconds").asInt(config.compareTimeoutSeconds()),config.explicitFlags());if(b.has("maxSqlBytes")&&(!b.get("maxSqlBytes").isIntegralNumber()))throw new IllegalArgumentException("maxSqlBytes must be a whole number of bytes");if(b.has("maxSqlBytes"))DbaLimits.validateMaxSqlBytes(b.get("maxSqlBytes").asLong());if(b.has("approvalTimeoutSeconds"))ApprovalSettings.validate(b.get("approvalTimeoutSeconds"));if(b.has("mcpSessionIdleTimeoutMinutes"))McpSessionSettings.validate(b.get("mcpSessionIdleTimeoutMinutes"));if(b.has("approvalTimeoutSeconds"))approvalSettings.save(b.get("approvalTimeoutSeconds"));if(b.has("mcpSessionIdleTimeoutMinutes"))mcpSessionSettings.save(b.get("mcpSessionIdleTimeoutMinutes"));jobs.configure(next);config=next;runtimeSettings.save(next,b);}
+                if(method.equals("PUT")){JsonNode b=body(x);if(b.has("yolo")||b.has("approvalMode")||b.has("effectiveApprovalBehavior"))throw new IllegalArgumentException("Authorization mode is startup-only");DbaConfig next=new DbaConfig(config.directory(),b.has("memory")?DbaConfig.budget(b.path("memory").asText()):config.memoryBytes(),b.path("concurrency").asInt(config.concurrency()),b.path("uiRows").asInt(config.uiRows()),b.path("agentRows").asInt(config.agentRows()),b.path("timeoutSeconds").asInt(config.timeoutSeconds()),b.path("decisionTimeoutSeconds").asInt(config.decisionTimeoutSeconds()),config.approvalMode(),config.yolo(),config.driverDownloads(),config.explicitFlags());if(b.has("maxSqlBytes")&&(!b.get("maxSqlBytes").isIntegralNumber()))throw new IllegalArgumentException("maxSqlBytes must be a whole number of bytes");if(b.has("maxSqlBytes"))DbaLimits.validateMaxSqlBytes(b.get("maxSqlBytes").asLong());if(b.has("approvalTimeoutSeconds"))ApprovalSettings.validate(b.get("approvalTimeoutSeconds"));if(b.has("mcpSessionIdleTimeoutMinutes"))McpSessionSettings.validate(b.get("mcpSessionIdleTimeoutMinutes"));if(b.has("approvalTimeoutSeconds"))approvalSettings.save(b.get("approvalTimeoutSeconds"));if(b.has("mcpSessionIdleTimeoutMinutes"))mcpSessionSettings.save(b.get("mcpSessionIdleTimeoutMinutes"));jobs.configure(next);config=next;runtimeSettings.save(next,b);}
                 else if(!method.equals("GET"))throw new IllegalArgumentException("Unsupported settings method");
                 json(x,200,settings());return;
             }
@@ -383,6 +378,14 @@ public final class DbaRuntime implements AutoCloseable {
             default->throw new IllegalArgumentException("Unknown DBA tool: "+operation);
         }
     }
+    /** Project scope for skill installs: a registered repository's own directory, or null for user scope. */
+    java.nio.file.Path skillProject(String id){
+        if(id==null||id.isBlank())return null;
+        JsonNode repository=repositories.get(id).orElseThrow(()->new IllegalArgumentException("Unknown repository"));
+        String directory=repository.path("path").asText("");
+        if(directory.isBlank())throw new IllegalArgumentException("Repository "+repository.path("name").asText("")+" has no directory yet; set its path in Repositories before installing the skill there");
+        return java.nio.file.Path.of(directory);
+    }
     private final Map<String,String[]> currentTargets=new java.util.concurrent.ConcurrentHashMap<>();
     /** The connection's own catalog and schema, so agents need not name them. Cached per saved profile version. */
     private String[] currentTarget(String id,AgentCalls.Target target){
@@ -393,11 +396,15 @@ public final class DbaRuntime implements AutoCloseable {
             try{catalog=c.getCatalog();}catch(java.sql.SQLException|AbstractMethodError ignored){}
             try{schema=c.getSchema();}catch(java.sql.SQLException|AbstractMethodError ignored){}
         }catch(java.sql.SQLException e){return new String[2];}
-        // Only MySQL/MariaDB (databaseTerm=SCHEMA) name the database as the schema. Elsewhere, for example
-        // Oracle, a missing catalog means "connection default", never the user's schema.
-        if((catalog==null||catalog.isBlank())&&Set.of("mysql","mariadb").contains(target.profile().path("templateId").asText("")))catalog=schema;
-        if(catalog!=null&&catalog.isBlank())catalog=null;
-        String[] found={catalog,schema};currentTargets.keySet().removeIf(k->k.startsWith(id+"#"));currentTargets.put(key,found);return found;
+        String[] found={defaultCatalog(target.profile().path("templateId").asText(""),catalog,schema),schema};currentTargets.keySet().removeIf(k->k.startsWith(id+"#"));currentTargets.put(key,found);return found;
+    }
+    /**
+     * The database to report when the agent named none. Only MySQL/MariaDB (databaseTerm=SCHEMA) name the database
+     * as the schema; elsewhere, for example Oracle, a missing catalog means "connection default", never the schema.
+     */
+    static String defaultCatalog(String templateId,String catalog,String schema){
+        if((catalog==null||catalog.isBlank())&&Set.of("mysql","mariadb").contains(templateId))catalog=schema;
+        return catalog==null||catalog.isBlank()?null:catalog;
     }
     private static String defaultSchema(JsonNode args,AgentCalls.Target target){String schema=optional(args,"schema");if(schema==null){String saved=target.profile().path("defaultSchema").asText("");return saved.isBlank()?null:saved;}return schema;}
     private static ObjectNode testResponse(AgentCalls.Target target,JsonNode job,long elapsed){

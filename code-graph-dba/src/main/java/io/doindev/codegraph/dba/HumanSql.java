@@ -79,7 +79,7 @@ final class HumanSql {
                 if(resultSet){try(ResultSet rows=statement.getResultSet()){entry=QueryJobs.rows(rows,totals.remainingRows,(int)Math.max(32_768,Math.min(Integer.MAX_VALUE,totals.remainingBytes)));}
                     entry.put("kind","rows").put("statementIndex",unit.index());int size=entry.path("rowCount").asInt();totals.remainingRows-=size;totals.totalRows+=size;totals.truncated|=entry.path("truncated").asBoolean();if(totals.first==null)totals.first=entry;
                 }else{entry=Profiles.JSON.createObjectNode().put("kind","update").put("affectedRows",count).put("statementIndex",unit.index());totals.affected=Math.addExact(totals.affected,count);totals.hasUpdate=true;}
-                if(entry.path("kind").asText().equals("rows"))GridSql.describeColumns(unit.sql(),entry);
+                if(entry.path("kind").asText().equals("rows"))SelectSql.describeColumns(unit.sql(),entry);
                 totals.remainingBytes-=Profiles.JSON.writeValueAsBytes(entry).length;if(totals.remainingBytes<0)throw new IllegalArgumentException("JDBC result metadata exceeds byte allowance");totals.results.add(entry);
                 resultSet=statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
             }

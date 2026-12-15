@@ -5,11 +5,9 @@ import java.util.*;
 
 /** Explicit opt-in. Limits govern retained application records, not driver/native allocations. */
 public record DbaConfig(Path directory, long memoryBytes, int concurrency, int uiRows,
-                        int agentRows, int timeoutSeconds, int decisionTimeoutSeconds, String approvalMode, boolean yolo, DriverDownloadConfig driverDownloads, int compareTimeoutSeconds, Set<String> explicitFlags) {
-    public static final int DEFAULT_COMPARE_TIMEOUT_SECONDS=900;
+                        int agentRows, int timeoutSeconds, int decisionTimeoutSeconds, String approvalMode, boolean yolo, DriverDownloadConfig driverDownloads, Set<String> explicitFlags) {
     /** Flags given explicitly on the command line; they take precedence over persisted runtime settings. */
-    public DbaConfig(Path directory,long memoryBytes,int concurrency,int uiRows,int agentRows,int timeoutSeconds,int decisionTimeoutSeconds,String approvalMode,boolean yolo,DriverDownloadConfig driverDownloads,int compareTimeoutSeconds){this(directory,memoryBytes,concurrency,uiRows,agentRows,timeoutSeconds,decisionTimeoutSeconds,approvalMode,yolo,driverDownloads,compareTimeoutSeconds,Set.of());}
-    public DbaConfig(Path directory,long memoryBytes,int concurrency,int uiRows,int agentRows,int timeoutSeconds,int decisionTimeoutSeconds,String approvalMode,boolean yolo,DriverDownloadConfig driverDownloads){this(directory,memoryBytes,concurrency,uiRows,agentRows,timeoutSeconds,decisionTimeoutSeconds,approvalMode,yolo,driverDownloads,DEFAULT_COMPARE_TIMEOUT_SECONDS);}
+    public DbaConfig(Path directory,long memoryBytes,int concurrency,int uiRows,int agentRows,int timeoutSeconds,int decisionTimeoutSeconds,String approvalMode,boolean yolo,DriverDownloadConfig driverDownloads){this(directory,memoryBytes,concurrency,uiRows,agentRows,timeoutSeconds,decisionTimeoutSeconds,approvalMode,yolo,driverDownloads,Set.of());}
     public DbaConfig(Path directory,long memoryBytes,int concurrency,int uiRows,int agentRows,int timeoutSeconds,int decisionTimeoutSeconds,String approvalMode,boolean yolo){this(directory,memoryBytes,concurrency,uiRows,agentRows,timeoutSeconds,decisionTimeoutSeconds,approvalMode,yolo,DriverDownloadConfig.embedded());}
     public DbaConfig(Path directory,long memoryBytes,int concurrency,int uiRows,int agentRows,int timeoutSeconds,int decisionTimeoutSeconds,String approvalMode){this(directory,memoryBytes,concurrency,uiRows,agentRows,timeoutSeconds,decisionTimeoutSeconds,approvalMode,false);}
     public DbaConfig(Path directory,long memoryBytes,int concurrency,int uiRows,int agentRows,int timeoutSeconds,int decisionTimeoutSeconds){this(directory,memoryBytes,concurrency,uiRows,agentRows,timeoutSeconds,decisionTimeoutSeconds,"auto");}
@@ -20,8 +18,8 @@ public record DbaConfig(Path directory, long memoryBytes, int concurrency, int u
         if (!Set.of("auto","browser","desktop","none").contains(approvalMode)) throw new IllegalArgumentException("DBA approval mode must be auto, browser, desktop, or none");
         if (memoryBytes < 32L * 1024 * 1024 || concurrency < 1 || concurrency > 16
                 || uiRows < 1 || uiRows > 10_000 || agentRows < 1 || agentRows > 1000
-                || timeoutSeconds < 1 || timeoutSeconds > 300 || decisionTimeoutSeconds < 10 || decisionTimeoutSeconds > 600 || compareTimeoutSeconds < 30 || compareTimeoutSeconds > 3600)
-            throw new IllegalArgumentException("Invalid DBA limits (memory >=32m, jobs 1..16, UI rows 1..10000, agent rows 1..1000, timeout 1..300s, decision timeout 10..600s, comparison timeout 30..3600s)");
+                || timeoutSeconds < 1 || timeoutSeconds > 300 || decisionTimeoutSeconds < 10 || decisionTimeoutSeconds > 600)
+            throw new IllegalArgumentException("Invalid DBA limits (memory >=32m, jobs 1..16, UI rows 1..10000, agent rows 1..1000, timeout 1..300s, decision timeout 10..600s)");
     }
     public static Optional<DbaConfig> parse(String[] args) {
         validateYoloFlag(args);
@@ -40,6 +38,8 @@ public record DbaConfig(Path directory, long memoryBytes, int concurrency, int u
             if (!values.isEmpty()) throw new IllegalArgumentException("DBA settings require --dba");
             return Optional.empty();
         }
+        // Schema comparison was removed; the flag is still accepted so existing launch scripts keep working.
+        if(values.remove("--dba-compare-timeout")!=null) System.err.println("WARNING: --dba-compare-timeout is ignored; schema comparison was removed");
         if(yolo && values.containsKey("--dba-approval-mode")) System.err.println("WARNING: --dba-approval-mode is ignored while --yolo is active");
         return Optional.of(new DbaConfig(Path.of(values.getOrDefault("--dba-dir", Path.of(System.getProperty("user.home"),".code-graph","dba").toString())),
                 budget(values.getOrDefault("--dba-memory","256m")),
@@ -47,7 +47,7 @@ public record DbaConfig(Path directory, long memoryBytes, int concurrency, int u
                 Integer.parseInt(values.getOrDefault("--dba-ui-rows","1000")),
                 Integer.parseInt(values.getOrDefault("--dba-agent-rows","100")),
                 Integer.parseInt(values.getOrDefault("--dba-timeout","30")),
-                Integer.parseInt(values.getOrDefault("--dba-decision-timeout","60")),values.getOrDefault("--dba-approval-mode","auto"),yolo,DriverDownloadConfig.parse(values),Integer.parseInt(values.getOrDefault("--dba-compare-timeout","900")),values.keySet()));
+                Integer.parseInt(values.getOrDefault("--dba-decision-timeout","60")),values.getOrDefault("--dba-approval-mode","auto"),yolo,DriverDownloadConfig.parse(values),values.keySet()));
     }
     public static void validateYoloFlag(String[] args) {
         for(int i=0;i<args.length;i++) {

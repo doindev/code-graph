@@ -55,7 +55,7 @@ final class OpenSearchExplain {
     }
     static ObjectNode request(QueryJobs.Job job,String path,String sql,JsonNode values,Request transport)throws Exception {
         if(job.cancelled)throw new java.util.concurrent.CancellationException();
-        ObjectNode body=Profiles.JSON.createObjectNode().put("query",ExplainPlans.literalParameters(sql,values));
+        ObjectNode body=Profiles.JSON.createObjectNode().put("query",SelectSql.withLiterals(sql,values));
         try(Response response=transport.post(path,body.toString(),job.remainingSeconds()*1000)) {
             if(response.status==401||response.status==403)throw new SQLException("Explain access denied","42501");
             if(response.status==404)throw new SQLException("SQL Explain plugin endpoint is unavailable","42P01");

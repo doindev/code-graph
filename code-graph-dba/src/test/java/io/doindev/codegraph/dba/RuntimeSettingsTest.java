@@ -13,9 +13,14 @@ class RuntimeSettingsTest {
     @AfterEach void resetLimit() { DbaLimits.maxSqlBytes(DbaLimits.DEFAULT_MAX_SQL_BYTES); }
 
     private DbaConfig config(Set<String> explicit) {
-        return new DbaConfig(directory, 256L << 20, 4, 1000, 100, 30, 60, "auto", false, DriverDownloadConfig.embedded(), 900, explicit);
+        return new DbaConfig(directory, 256L << 20, 4, 1000, 100, 30, 60, "auto", false, DriverDownloadConfig.embedded(), explicit);
     }
 
+    @Test void retiredCompareTimeoutFlagIsStillAccepted() {
+        // Schema comparison was removed; old launch scripts that pass the flag must still start.
+        var config = DbaConfig.parse(new String[]{"--dba", "--dba-compare-timeout", "900"}).orElseThrow();
+        assertFalse(config.explicitFlags().contains("--dba-compare-timeout"));
+    }
     @Test void persistsAcceptedValuesAndExplicitFlagsWin() throws Exception {
         var settings = new RuntimeSettings(directory);
         var request = Profiles.JSON.createObjectNode().put("timeoutSeconds", 120).put("agentRows", 50).put("maxSqlBytes", 65536);

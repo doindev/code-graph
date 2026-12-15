@@ -15,7 +15,7 @@ final class RuntimeSettings {
     static final Map<String,String> FLAGS = Map.of(
             "memory", "--dba-memory", "concurrency", "--dba-concurrency", "uiRows", "--dba-ui-rows",
             "agentRows", "--dba-agent-rows", "timeoutSeconds", "--dba-timeout",
-            "decisionTimeoutSeconds", "--dba-decision-timeout", "compareTimeoutSeconds", "--dba-compare-timeout");
+            "decisionTimeoutSeconds", "--dba-decision-timeout");
     private final Path file;
     private ObjectNode saved;
     private String warning = "";
@@ -34,6 +34,7 @@ final class RuntimeSettings {
             warning = "Saved DBA runtime settings could not be loaded; defaults are in use.";
             loaded = Profiles.JSON.createObjectNode();
         }
+        loaded.remove("compareTimeoutSeconds"); // retired setting (schema comparison was removed)
         saved = loaded;
         try { if (saved.has("maxSqlBytes")) DbaLimits.maxSqlBytes(saved.path("maxSqlBytes").asInt()); }
         catch (IllegalArgumentException invalid) { warning = "Saved max SQL size was invalid; the default is in use."; }
@@ -60,9 +61,7 @@ final class RuntimeSettings {
                 use.test("agentRows") ? values.path("agentRows").asInt() : c.agentRows(),
                 use.test("timeoutSeconds") ? values.path("timeoutSeconds").asInt() : c.timeoutSeconds(),
                 use.test("decisionTimeoutSeconds") ? values.path("decisionTimeoutSeconds").asInt() : c.decisionTimeoutSeconds(),
-                c.approvalMode(), c.yolo(), c.driverDownloads(),
-                use.test("compareTimeoutSeconds") ? values.path("compareTimeoutSeconds").asInt() : c.compareTimeoutSeconds(),
-                c.explicitFlags());
+                c.approvalMode(), c.yolo(), c.driverDownloads(), c.explicitFlags());
     }
 
     /** Persists the accepted values from a validated settings update. */
@@ -75,8 +74,7 @@ final class RuntimeSettings {
                 case "uiRows" -> next.put(key, accepted.uiRows());
                 case "agentRows" -> next.put(key, accepted.agentRows());
                 case "timeoutSeconds" -> next.put(key, accepted.timeoutSeconds());
-                case "decisionTimeoutSeconds" -> next.put(key, accepted.decisionTimeoutSeconds());
-                default -> next.put(key, accepted.compareTimeoutSeconds());
+                default -> next.put(key, accepted.decisionTimeoutSeconds());
             }
         }
         Integer maxSql = null;

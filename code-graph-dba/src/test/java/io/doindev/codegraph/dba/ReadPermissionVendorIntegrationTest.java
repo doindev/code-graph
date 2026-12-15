@@ -63,6 +63,13 @@ class ReadPermissionVendorIntegrationTest {
                     if(vendor.equals("postgresql"))st.execute("CREATE FUNCTION public.abs(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT -777'");
                     c.commit();
                 }
+                if(!vendor.equals("postgresql")){
+                    // dba_describe: MySQL/MariaDB report a database as the JDBC catalog, so the schema argument selects it.
+                    String owner="agent:"+agent,describeJob=jobs.describe(owner,id,null,extra,null).path("id").asText();JsonNode described=jobs.status(owner,describeJob);
+                    for(long until=System.nanoTime()+10_000_000_000L;!Set.of("complete","failed").contains(described.path("state").asText())&&System.nanoTime()<until;described=jobs.status(owner,describeJob))Thread.sleep(10);
+                    String listed=described.toString();jobs.remove(owner,describeJob);
+                    assertTrue(listed.contains("Odd.Name"),listed);assertFalse(listed.contains("rp_items"),listed);
+                }
                 String cross="SELECT a.id FROM "+items+" a JOIN "+extra+"."+quoted+" b ON a.id=b.id";
                 var uncovered=q.request(agent,"one",request(id,database,schema,cross));assertEquals("awaiting_approval",uncovered.path("state").asText());q.cancel(agent,uncovered.path("id").asText());
                 var crossGrant=Profiles.JSON.createObjectNode().put("lifetime","until_revoked");crossGrant.putArray("selectors").addObject().put("connectionId",id).put("level","schema").put("database",vendor.equals("postgresql")?database:extra).put("schema",extra);
