@@ -164,9 +164,6 @@ final class QueryJobs implements AutoCloseable {
     synchronized ObjectNode local(String owner,String connection,LocalTask task,Runnable cleanup){
         return local(owner,connection,task,cleanup,config.timeoutSeconds());
     }
-    interface ComparisonRead<T>{T run(Job job)throws Exception;}
-    record ComparisonPair<T>(T source,T destination){}
-    private record ComparisonSide<T>(boolean source,T value){}
     static final int FILE_SELECTION_TIMEOUT_SECONDS=90;
     synchronized ObjectNode fileSelection(String owner,LocalTask task,Runnable cleanup){
         return local(owner,"",task,cleanup,FILE_SELECTION_TIMEOUT_SECONDS);
@@ -314,18 +311,6 @@ final class QueryJobs implements AutoCloseable {
     /** Failure description with this connection's vault secrets redacted from driver text. */
     ObjectNode failure(String connection,Throwable error){return FailureDetails.describe(error,text->connections.redact(connection,text));}
 
-    private ObjectNode read(String owner,String id,String validated,JsonNode parameters,boolean explain){
-        if(!parameters.isArray()||parameters.size()>128)throw new IllegalArgumentException("parameters must be an array of at most 128 values");
-        JsonNode values=parameters.deepCopy();
-        return submit(owner,id,(job,c)->{
-            if(explain||owner.startsWith("agent:")){if(connections.genericOnly(id))throw new IllegalArgumentException("Advanced PostgreSQL operations are not certified for this database template");postgres(c);}
-            try(PreparedStatement statement=c.prepareStatement((explain?"EXPLAIN (ANALYZE FALSE, FORMAT JSON) ":"")+validated,ResultSet.TYPE_FORWARD_ONLY,ResultSet.CONCUR_READ_ONLY)){
-                job.statement=statement;statement.setQueryTimeout(config.timeoutSeconds());statement.setFetchSize(64);statement.setMaxRows(job.rowLimit+1);
-                for(int i=0;i<values.size();i++){JsonNode v=values.get(i);if(v.isNull())statement.setNull(i+1,Types.NULL);else if(v.isBoolean())statement.setBoolean(i+1,v.asBoolean());else if(v.isIntegralNumber())statement.setBigDecimal(i+1,v.decimalValue());else if(v.isNumber())statement.setBigDecimal(i+1,v.decimalValue());else if(v.isTextual()&&v.asText().length()<=MAX_CELL)statement.setString(i+1,v.asText());else throw new IllegalArgumentException("Unsupported or oversized parameter");}
-                try(ResultSet rs=statement.executeQuery()){ObjectNode result=rows(rs,job.rowLimit,job.byteLimit);if(explain)PlanObservations.attach(result);return result;}
-            }
-        });
-    }
     ObjectNode test(String owner,String id){return submit(owner,id,(job,c)->Profiles.JSON.createObjectNode().put("connected",true).put("database",c.getMetaData().getDatabaseProductName()).put("version",c.getMetaData().getDatabaseProductVersion()));}
     ObjectNode permissionTargets(String owner,String connection,JsonNode input){
         ReadPermissions.fields(input,Set.of("connectionId","kind","database","schema","offset"));
@@ -496,7 +481,6 @@ final class QueryJobs implements AutoCloseable {
         }
         return result.put("truncated",truncated).put("cellsTruncated",cellsTruncated).put("rowCount",rows.size());
     }
-    static void postgres(Connection c)throws SQLException {if(!c.getMetaData().getDatabaseProductName().equalsIgnoreCase("PostgreSQL"))throw new IllegalArgumentException("This operation is verified for PostgreSQL only");}
     synchronized Job require(String owner,String id){Job job=jobs.get(id);if(job==null||!job.owner.equals(owner))throw new IllegalArgumentException("Unknown job");return job;}
     synchronized ObjectNode status(String owner,String id){return require(owner,id).json();}
     private final Semaphore statusWaiters=new Semaphore(4);
@@ -546,19 +530,7 @@ final class QueryJobs implements AutoCloseable {
     synchronized boolean activeConnection(String id){return jobs.values().stream().anyMatch(j->(j.connection.equals(id)||j.participatingConnections.contains(id))&&j.finished==0);}
     synchronized void reap(){long now=System.currentTimeMillis();for(Job j:jobs.values())if(!alive.test(j.owner)&&j.finished==0)cancel(j);jobs.values().removeIf(j->j.finished!=0&&j.retainedUses==0&&(j.releaseOnFinish||!alive.test(j.owner)||now-j.finished>300_000));}
     synchronized void configure(DbaConfig next){int n=next.concurrency();if(n>workers.getMaximumPoolSize()){workers.setMaximumPoolSize(n);workers.setCorePoolSize(n);}else{workers.setCorePoolSize(n);workers.setMaximumPoolSize(n);}config=next;}
-    private long auxiliaryBytes;
-    final class RetainedReservation implements AutoCloseable {
-        private long bytes;
-        private boolean closed;
-        private RetainedReservation(long bytes){this.bytes=bytes;}
-        void resize(long next){synchronized(QueryJobs.this){
-            if(closed||next<1)throw new IllegalStateException("Reservation closed or invalid");
-            if(reservedBytes()+next-bytes>config.memoryBytes())throw new IllegalArgumentException("DBA allowance full; release retained results/reviews");
-            auxiliaryBytes+=next-bytes;bytes=next;
-        }}
-        public void close(){synchronized(QueryJobs.this){if(!closed){closed=true;auxiliaryBytes-=bytes;}}}
-    }
-    private long reservedBytes(){return auxiliaryBytes+jobs.values().stream().mapToLong(job->job.reservation).sum();}
+    private long reservedBytes(){return jobs.values().stream().mapToLong(job->job.reservation).sum();}
     synchronized ObjectNode telemetry(){return Profiles.JSON.createObjectNode().put("memoryBudget",config.memoryBytes()).put("reservedBytes",reservedBytes()).put("retainedResultBytes",jobs.values().stream().mapToLong(j->j.bytes).sum()).put("activeJobs",workers.getActiveCount()).put("queuedJobs",workers.getQueue().size()).put("retainedJobs",jobs.size()).put("concurrency",config.concurrency()).put("heapUsed",Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory()).put("hardProcessLimit",false);}
     private static final class QueuedTask implements Runnable {
         private final java.util.concurrent.atomic.AtomicBoolean claimed=new java.util.concurrent.atomic.AtomicBoolean();

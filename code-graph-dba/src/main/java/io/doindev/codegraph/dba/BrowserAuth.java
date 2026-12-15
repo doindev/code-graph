@@ -57,7 +57,6 @@ final class BrowserAuth implements AutoCloseable {
     synchronized boolean alive(String id){prune();return sessions.containsKey(id)||tabs.containsKey(id);}
     synchronized byte[] workspace(String id){return workspaceSession(id).workspace.clone();}
     synchronized void workspace(String id,byte[] state){Session s=workspaceSession(id);checkWorkspaceBudget(id,state.length);Arrays.fill(s.workspace,(byte)0);s.workspace=state.clone();s.workspaceRevision++;}
-    record WorkspaceState(byte[] state,long revision){}
     private void prune(){long now=System.currentTimeMillis();sessions.values().removeIf(s->{if(s.expires()>=now)return false;Arrays.fill(s.workspace,(byte)0);return true;});tabs.values().removeIf(t->{if(sessions.containsKey(t.parent))return false;Arrays.fill(t.workspace.workspace,(byte)0);return true;});}
     @Override public synchronized void close(){sessions.values().forEach(s->Arrays.fill(s.workspace,(byte)0));tabs.values().forEach(t->Arrays.fill(t.workspace.workspace,(byte)0));tabs.clear();sessions.clear();}
 }

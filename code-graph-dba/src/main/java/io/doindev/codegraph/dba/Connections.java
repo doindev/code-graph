@@ -19,7 +19,6 @@ final class Connections implements AutoCloseable {
     private final Map<String,Pool> pools=new HashMap<>();
     Connections(Profiles profiles){this.profiles=profiles;}
     ObjectNode profile(String id){return profiles.get(id);}
-    boolean genericOnly(String id){return !Set.of("custom","postgresql","mysql","mariadb","sqlserver","oracle","db2","snowflake","h2","hsqldb","sqlite","duckdb").contains(profiles.get(id).path("templateId").asText("custom"));}
     /** Never waits for a pooled connection while holding this lock: closers need it to hand connections back. */
     Connection open(String id) throws SQLException {
         Pool p=pool(id);long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(p.borrowTimeoutMillis());
