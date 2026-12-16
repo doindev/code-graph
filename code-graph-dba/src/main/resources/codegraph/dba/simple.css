@@ -47,10 +47,10 @@ table.data tr.disabled{opacity:.5}
 .inline-menu{display:flex;gap:8px}
 .path-field{display:flex;gap:6px}.path-field input{flex:1}
 #repository-dialog{min-width:min(560px,92vw)}#repository-form{display:flex;flex-direction:column;gap:10px}
-#row-detail{width:min(900px,94vw)}#row-detail pre{max-height:70vh;overflow:auto;white-space:pre-wrap;word-break:break-word}
+#row-detail{width:min(900px,94vw)}#row-detail pre{white-space:pre-wrap;word-break:break-word}
 #toast{position:fixed;bottom:16px;right:16px;max-width:480px;padding:10px 14px;background:#1b2a3c;border:1px solid var(--line);border-radius:6px;z-index:100}
 /* Approval prompt additions: per-statement coverage and a prominent production badge. */
-.statement-coverage{font-family:ui-monospace,Consolas,monospace;font-size:12px;max-height:200px;overflow:auto}
+.statement-coverage{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 .coverage-badge{font-family:system-ui,sans-serif;font-size:11px;padding:0 6px;border-radius:8px;margin-right:6px}
 .coverage-badge.allowed{background:#1f5b4f}.coverage-badge.pending{background:#6b4a1a}
 .approval-environment[data-environment=PROD],.approval-environment[data-environment=prod]{color:#fff;background:#b83232;padding:4px 10px;border-radius:4px;display:inline-block;font-weight:700}

@@ -7,42 +7,116 @@ export function installApprovalUI({api,button,only=null}){
   const dialog=el('dialog',undefined,'agent-approval-dialog');dialog.id='agent-approval-dialog';dialog.setAttribute('aria-labelledby','agent-approval-title');
   const title=el('h2','Agent database approvals');title.id='agent-approval-title';
   const error=el('p','','context-error');error.setAttribute('role','alert');
-  const list=el('div'),close=el('button','Close');close.onclick=()=>dialog.close();
-  dialog.append(title,el('p','Review the exact request and target. Dangerous and administrative operations require one-time approval.'),error,list,close);document.body.append(dialog);
+  // One scrolling area: the header (title, Close) and footer (decision buttons) stay put; only the body scrolls.
+  const list=el('div'),close=el('button','Close','approval-close');close.onclick=()=>dialog.close();
+  const header=el('header',undefined,'approval-header'),heading=el('div');heading.append(title,el('p','Review the exact request and target. Dangerous and administrative operations require one-time approval.'));header.append(heading,close);
+  const body=el('div',undefined,'approval-body');body.append(error,list);
+  const footer=el('footer',undefined,'approval-footer');footer.hidden=true;
+  dialog.append(header,body,footer);document.body.append(dialog);
   let active=null,opening=false,editing=false,requests=[],queued=[],refreshing=false;const deferred=new Set();
-  const client=new ApprovalClient({api,reviewOnly:!!only,changed:(count,mode)=>{if(button){button.hidden=!!mode?.automatic;button.textContent=count?'Approvals ('+count+')':'Approvals';}},offer:id=>{if((!only||only===id)&&!deferred.has(id)&&!queued.includes(id)&&active!==id)queued.push(id);void present();},unavailable:e=>{error.textContent=e.message;for(const b of list.querySelectorAll('button'))b.disabled=true;}});
+  const client=new ApprovalClient({api,reviewOnly:!!only,changed:(count,mode)=>{if(button){button.hidden=!!mode?.automatic;button.textContent=count?'Approvals ('+count+')':'Approvals';}},offer:id=>{if((!only||only===id)&&!deferred.has(id)&&!queued.includes(id)&&active!==id)queued.push(id);void present();},unavailable:e=>{error.textContent=e.message;for(const b of [...list.querySelectorAll('button'),...footer.querySelectorAll('button')])b.disabled=true;}});
   const safely=fn=>async()=>{try{error.textContent='';await fn();}catch(e){error.textContent=e.message;}};
-  // A button (after an optional main button, as a split) that opens a grouped menu. Arrow keys, Home/End and Escape
-  // move and close. Choices that need a PROD confirmation show it inside the menu, never as a browser dialog.
-  function menuButton({main,text,cls='',title,choices,headings={},align,pick}){
+  // A button (after an optional main button, as a split) that opens a compact menu. Rows are what a choice covers;
+  // columns are how long it lasts (or which mode), so the menu stays short enough never to scroll. It opens as a
+  // popover, above the dialog's own scrolling body rather than inside it. One line at the bottom describes the
+  // focused choice; a choice that needs a PROD confirmation shows it there, never as a browser dialog.
+  function menuButton({main,text,cls='',title,rows,columns,top=[],bottom=[],note,align,pick,current}){
     const wrap=el('span',undefined,'approval-split'+(align==='right'?' align-right':'')),arrow=el('button',text,cls),menu=el('div',undefined,'approval-choice-menu');
-    arrow.title=title;arrow.setAttribute('aria-label',title);arrow.setAttribute('aria-haspopup','menu');arrow.setAttribute('aria-expanded','false');menu.setAttribute('role','menu');menu.hidden=true;
-    const dismiss=()=>{menu.hidden=true;arrow.setAttribute('aria-expanded','false');menu.querySelector('.approval-confirm')?.remove();};
-    let group=null;
-    for(const choice of choices){
-      if(choice.group!==group){group=choice.group;if(menu.childElementCount)menu.append(el('hr'));if(headings[group])menu.append(el('div',headings[group],'approval-menu-heading'));}
-      const item=el('button',undefined,'approval-menu-item');item.setAttribute('role','menuitem');item.dataset.choice=choice.id;item.setAttribute('aria-disabled',String(!choice.enabled));
-      item.append(el('span',choice.label,'approval-menu-label'),el('small',choice.enabled?(choice.detail||''):(choice.reason||'Not available for this request'),'approval-menu-detail'));
-      item.onclick=safely(async()=>{
+    arrow.title=title;arrow.setAttribute('aria-label',title);arrow.setAttribute('aria-haspopup','menu');arrow.setAttribute('aria-expanded','false');
+    menu.setAttribute('role','menu');menu.setAttribute('aria-label',title);menu.popover='auto';
+    const describe=el('div',undefined,'approval-menu-describe');describe.setAttribute('aria-live','polite');
+    const cell=(choice,text)=>{
+      const b=el('button',text,'approval-menu-item');b.setAttribute('role','menuitem');b.dataset.choice=choice.id;b.setAttribute('aria-disabled',String(!choice.enabled));
+      if(current&&choice.id===current)b.setAttribute('aria-current','true');
+      const explain=()=>describe.replaceChildren(el('span',choice.enabled?(choice.detail||choice.label):(choice.reason||'Not available for this request')));
+      b.addEventListener('focus',explain);b.addEventListener('mouseenter',explain);
+      b.onclick=safely(async()=>{
         if(!choice.enabled)return;
         if(choice.confirm){
-          menu.querySelector('.approval-confirm')?.remove();
-          const strip=el('div',undefined,'approval-confirm'),yes=el('button','Confirm','approval-confirm-yes'),no=el('button','Cancel');strip.setAttribute('role','alert');
-          yes.onclick=safely(async()=>{dismiss();await pick(choice,true);});no.onclick=()=>{strip.remove();item.focus();};
-          strip.append(el('p',choice.confirm),yes,no);item.after(strip);yes.focus();return;
+          const yes=el('button','Confirm','approval-confirm-yes'),no=el('button','Cancel');
+          no.onclick=()=>{describe.classList.remove('approval-confirm');explain();b.focus();};
+          yes.onclick=safely(async()=>{menu.hidePopover();await pick(choice,true);});
+          describe.classList.add('approval-confirm');describe.setAttribute('role','alert');describe.replaceChildren(el('p',choice.confirm),yes,no);yes.focus();return;
         }
-        dismiss();await pick(choice,false);
+        menu.hidePopover();await pick(choice,false);
       });
-      menu.append(item);
+      return b;
+    };
+    let rowIndex=0;
+    const wide=choice=>{const b=cell(choice,choice.label);b.classList.add('wide');b.dataset.row=rowIndex++;b.dataset.col=0;return b;};
+    for(const choice of top)menu.append(wide(choice));
+    const grid=el('div',undefined,'approval-menu-grid');grid.style.setProperty('--columns',columns.length);
+    grid.append(el('span'));for(const c of columns)grid.append(el('span',c.title,'approval-menu-column'));
+    for(const row of rows){
+      if(row.heading){grid.append(el('div',row.heading,'approval-menu-heading'));continue;}
+      grid.append(el('span',row.label,'approval-menu-label'));
+      columns.forEach((c,i)=>{const choice=row.cells[c.key];if(!choice){grid.append(el('span','—','approval-menu-none'));return;}const b=cell(choice,c.short||c.title);b.title=c.title;b.dataset.row=rowIndex;b.dataset.col=i;grid.append(b);});rowIndex++;
     }
-    arrow.onclick=()=>{if(menu.hidden){menu.hidden=false;arrow.setAttribute('aria-expanded','true');menu.querySelector('button[aria-disabled="false"]')?.focus();}else dismiss();};
-    wrap.addEventListener('keydown',event=>{const items=[...menu.querySelectorAll('button')];if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();dismiss();arrow.focus();}else if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)&&!menu.hidden){event.preventDefault();let i=items.indexOf(document.activeElement);i=event.key==='Home'?0:event.key==='End'?items.length-1:(i+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;items[i]?.focus();}});
-    wrap.addEventListener('focusout',event=>{if(!wrap.contains(event.relatedTarget))dismiss();});
+    menu.append(grid);
+    for(const choice of bottom)menu.append(wide(choice));
+    if(note)menu.append(el('p',note,'approval-menu-note'));
+    menu.append(describe);
+    const items=()=>[...menu.querySelectorAll('button.approval-menu-item')];
+    // Fixed position next to the button, above it when there is room, clamped to the window. Opened above, it is
+    // anchored by its bottom edge, so a longer description or a confirmation grows upward, away from the button.
+    const place=()=>{
+      const r=arrow.getBoundingClientRect(),m=menu.getBoundingClientRect(),gap=6,margin=8;
+      const left=align==='right'?Math.min(r.right,innerWidth-margin)-m.width:Math.max(margin,r.left);
+      menu.style.left=Math.max(margin,Math.min(left,innerWidth-margin-m.width))+'px';
+      if(r.top-gap-m.height>=margin||r.bottom+gap+m.height>innerHeight-margin){menu.style.top='auto';menu.style.bottom=(innerHeight-r.top+gap)+'px';}
+      else{menu.style.bottom='auto';menu.style.top=(r.bottom+gap)+'px';}
+    };
+    new ResizeObserver(()=>{if(menu.matches(':popover-open'))place();}).observe(menu);
+    menu.addEventListener('toggle',event=>{
+      const open=event.newState==='open';arrow.setAttribute('aria-expanded',String(open));
+      if(open){describe.classList.remove('approval-confirm');describe.removeAttribute('role');describe.replaceChildren(el('span','Choose an option to see what it allows.','muted'));place();(menu.querySelector('[aria-current="true"]')||items().find(b=>b.getAttribute('aria-disabled')==='false'))?.focus();}
+      else if(menu.contains(document.activeElement)||document.activeElement===document.body)arrow.focus();
+    });
+    // The button is the popover's invoker, so clicking it while open closes it instead of light-dismissing and reopening.
+    arrow.popoverTargetElement=menu;arrow.popoverTargetAction='toggle';
+    // Arrow keys move through the grid: up/down to the nearest choice in the next row, left/right within the order.
+    menu.addEventListener('keydown',event=>{
+      const all=items(),i=all.indexOf(document.activeElement);if(i<0)return;
+      const at=b=>({row:+b.dataset.row,col:+b.dataset.col}),here=at(all[i]);let next=null;
+      if(event.key==='ArrowLeft')next=all[i-1];else if(event.key==='ArrowRight')next=all[i+1];
+      else if(event.key==='Home')next=all[0];else if(event.key==='End')next=all[all.length-1];
+      else if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+        const step=event.key==='ArrowDown'?1:-1,rows=[...new Set(all.map(b=>at(b).row))].sort((x,y)=>x-y),target=rows[rows.indexOf(here.row)+step];
+        if(target!==undefined){const inRow=all.filter(b=>at(b).row===target);next=inRow.reduce((best,b)=>Math.abs(at(b).col-here.col)<Math.abs(at(best).col-here.col)?b:best,inRow[0]);}
+      }
+      if(next){event.preventDefault();next.focus();}
+    });
     if(main)wrap.append(main);wrap.append(arrow,menu);return wrap;
+  }
+  // The server's ordered choices, laid out as rows (what it covers) by columns (how long / which mode).
+  const lifetimeOf=id=>id.endsWith(':always')?'always':'session';
+  function allowMenu(choices){
+    const rows=[],byKey=new Map(),row=(key,label)=>{if(!byKey.has(key)){const r={label,cells:{}};byKey.set(key,r);rows.push(r);}return byKey.get(key);};
+    let heading=false;const bottom=[];
+    for(const c of choices){
+      if(c.id==='select:custom'){bottom.push(c);continue;}
+      const key=c.id.replace(/:(session|always)$/,'');
+      if(key.startsWith('select:')&&!heading){rows.push({heading:'All SELECT statements'});heading=true;}
+      row(key,c.group==='exact'||c.group==='similar'?c.label.split(' · ')[0]:c.label).cells[lifetimeOf(c.id)]=c;
+    }
+    return {rows,bottom,columns:[{key:'session',title:'This session'},{key:'always',title:'Until revoked'}]};
+  }
+  function modeMenu(choices){
+    const rows=[],byLevel=new Map(),top=[];let saved=false;
+    for(const c of choices){
+      if(c.id==='mode:default'){top.push(c);continue;}
+      const [,mode,level,life]=c.id.split(':');if(life==='always')saved=true;
+      if(!byLevel.has(level)){byLevel.set(level,{label:c.label,cells:{}});rows.push(byLevel.get(level));}
+      byLevel.get(level).cells[mode+':'+life]=c;
+    }
+    // Until-revoked columns appear only when this connection allows saved modes.
+    const columns=[{key:'assisted:session',title:'Assisted · this session',short:'Assisted'},{key:'full:session',title:'Full Access · this session',short:'Full Access'}];
+    if(saved)columns.push({key:'assisted:always',title:'Assisted · until revoked',short:'Assisted'},{key:'full:always',title:'Full Access · until revoked',short:'Full Access'});
+    return {rows,top,columns,note:'Assisted runs verified reads without asking; everything else still asks. Full Access runs anything without asking.'};
   }
   const json=(name,value)=>{const detail=el('details');detail.open=true;detail.append(el('summary',name),el('pre',JSON.stringify(value,null,2)));return detail;};
   function render(request){
-    list.replaceChildren();list.dataset.job=JSON.stringify(request?.job??null);if(!request){list.append(el('p','No pending agent database requests.'));return;}
+    list.replaceChildren();footer.replaceChildren();footer.hidden=true;list.dataset.job=JSON.stringify(request?.job??null);if(!request){list.append(el('p','No pending agent database requests.'));return;}
     const row=el('article',undefined,'approval-request');row.dataset.approval=request.id;
     const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));
     if(request.currentMode&&request.currentMode.mode!=='default'){const chip=el('span',request.currentMode.label,'approval-mode-chip mode-'+request.currentMode.mode);chip.title='This agent session’s approval mode for this target';h.append(chip);}
@@ -59,7 +133,7 @@ export function installApprovalUI({api,button,only=null}){
       for(const unit of request.statementCoverage){const li=el('li');const badge=el('span',unit.allowed?'Already allowed':'Needs approval','coverage-badge '+(unit.allowed?'allowed':'pending'));if(unit.rule)badge.title=unit.rule;li.append(badge,document.createTextNode(' '+unit.sql));coverage.append(li);}
       row.append(el('p','Statements in this script:'),coverage);
     }
-    if(request.sql){const sql=el('textarea');sql.readOnly=true;sql.spellcheck=false;sql.value=request.sql;sql.setAttribute('aria-label','SQL awaiting approval');row.append(sql,json('Parameters',request.parameters),el('p',request.scopeNotice||''),el('p',request.transactionNotice||''));}
+    if(request.sql){const sql=el('pre',request.sql,'approval-sql');sql.setAttribute('aria-label','SQL awaiting approval');row.append(sql,json('Parameters',request.parameters),el('p',request.scopeNotice||''),el('p',request.transactionNotice||''));}
     if(request.job)row.append(json('Ephemeral test / execution status',request.job));
     if(request.state!=='awaiting_approval'){list.append(row);return;}
     const expires=el('p');expires.dataset.expires=request.expiresAt;row.append(expires);
@@ -78,18 +152,16 @@ export function installApprovalUI({api,button,only=null}){
     if(request.modeChoices?.length){
       const mode=request.currentMode?.mode||'default';
       left.append(menuButton({text:({full:'Full Access',assisted:'Assisted Approvals'}[mode]||'Default Approvals')+' ▾',cls:'approval-mode-button mode-'+mode,
-        title:'Approval mode for this agent session: '+(request.currentMode?.label||'Default Approvals'),choices:request.modeChoices,align:'left',pick:setMode,
-        headings:{assisted:'Assisted Approvals — runs verified reads without asking',full:'Full Access — runs anything without asking'}}));
+        title:'Approval mode for this agent session: '+(request.currentMode?.label||'Default Approvals'),align:'left',pick:setMode,current:request.currentMode?.id?['mode',request.currentMode.mode,request.currentMode.level,request.currentMode.lifetime==='until_revoked'?'always':'session'].join(':'):'mode:default',...modeMenu(request.modeChoices)}));
     }
     const reject=el('button','Deny','approval-deny');reject.onclick=safely(()=>decide('reject'));
     const once=el('button','Allow once','approval-allow-once');once.onclick=safely(()=>decide('approve_once'));
     const more=(request.allowChoices||[]).filter(c=>c.id!=='once');
-    right.append(reject,more.length?menuButton({main:once,text:'▾',cls:'approval-allow-menu',title:'More ways to allow',choices:more,align:'right',pick:rule,
-      headings:{select_session:'All SELECT statements · this session',select_always:'All SELECT statements · until revoked'}}):once);
+    right.append(reject,more.length?menuButton({main:once,text:'▾',cls:'approval-allow-menu',title:'More ways to allow',align:'right',pick:rule,...allowMenu(more)}):once);
     actions.append(left,right);
-    row.append(actions);list.append(row);countdown();
+    list.append(row);footer.append(actions);footer.hidden=false;countdown();
   }
-  function countdown(){for(const node of list.querySelectorAll('[data-expires]')){const seconds=Math.max(0,Math.ceil((Number(node.dataset.expires)-Date.now())/1000));node.textContent=seconds+' seconds remaining';if(!seconds)for(const b of list.querySelectorAll('button'))b.disabled=true;}}
+  function countdown(){for(const node of list.querySelectorAll('[data-expires]')){const seconds=Math.max(0,Math.ceil((Number(node.dataset.expires)-Date.now())/1000));node.textContent=seconds+' seconds remaining';if(!seconds)for(const b of [...list.querySelectorAll('button'),...footer.querySelectorAll('button')])b.disabled=true;}}
   async function refresh(){
     if(refreshing)return;refreshing=true;
     try{requests=(await api('/approvals')).filter(r=>!only||r.id===only);if(button){const count=requests.filter(r=>r.state==='awaiting_approval').length;button.textContent=count?'Approvals ('+count+')':'Approvals';}
