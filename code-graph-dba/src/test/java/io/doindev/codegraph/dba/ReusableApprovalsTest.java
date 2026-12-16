@@ -35,7 +35,7 @@ class ReusableApprovalsTest {
             assertNull(p.match("agent","one",q.deepCopy().put("sql","SELECT  ?"),s,op));
             for(String field:List.of("database","schema","connectionId","profileRevision","projectId","environment","bindingId","role"))
                 assertNull(p.match("agent","one",q,s.deepCopy().put(field,"other"),op),field);
-            String stored=Files.readString(directory.resolve("reusable-approvals.json"));assertFalse(stored.contains("SELECT"));assertFalse(stored.contains("parameters"));assertFalse(stored.contains("\"session\""));
+            String stored=Files.readString(directory.resolve("reusable-approvals.json"));assertFalse(stored.contains("\"sql\""));assertFalse(stored.contains("parameters"));assertFalse(stored.contains("\"session\""));
         }
         try(var p=policies()){assertNotNull(p.match("agent","two",q,s,op));}
     }
@@ -47,7 +47,10 @@ class ReusableApprovalsTest {
             var view=request("CREATE VIEW other AS SELECT 1");assertNull(p.match("agent","two",view,s,ReusableOperation.classify(view.path("sql").asText(),s)));
             p.change("agent",id,false);assertThrows(SecurityException.class,()->p.require(id,"agent","one",q,s,op));p.change("agent",id,true);
             p.change("agent",id,null);assertThrows(SecurityException.class,()->p.require(id,"agent","one",q,s,op));
-            for(String action:ReusableApprovals.ACTIONS){var bad=request("DROP TABLE item");assertThrows(IllegalArgumentException.class,()->p.grant("agent","one",action,bad,s,ReusableOperation.classify(bad.path("sql").asText(),s)));}
+            for(String action:List.of(ReusableApprovals.SESSION,ReusableApprovals.SIMILAR)){var bad=request("DROP TABLE item");assertThrows(IllegalArgumentException.class,()->p.grant("agent","one",action,bad,s,ReusableOperation.classify(bad.path("sql").asText(),s)));}
+            var drop=request("DROP TABLE item");var dropOp=ReusableOperation.classify(drop.path("sql").asText(),s);
+            p.grant("agent","one",ReusableApprovals.EXACT,drop,s,dropOp);assertNotNull(p.match("agent","two",drop,s,dropOp));
+            assertNull(p.match("agent","two",request("DROP TABLE other"),s,ReusableOperation.classify("DROP TABLE other",s)));
             assertThrows(IllegalArgumentException.class,()->p.grant("agent","missing",ReusableApprovals.EXACT,q,s,op));
         }
     }
@@ -55,17 +58,16 @@ class ReusableApprovalsTest {
         var q=request("SHOW CREATE TABLE app.items");var s=scope();var op=ReusableOperation.classify(q.path("sql").asText(),s);
         try(var p=policies()){
             p.grant("agent","one",ReusableApprovals.SIMILAR,q,s,op);p.invalidateConnection(s.path("connectionId").asText());assertTrue(p.list("agent").isEmpty());
-            var bound=s.deepCopy().put("bindingId","binding");p.grant("agent","one",ReusableApprovals.SESSION,q,bound,op);p.invalidateBinding("binding");assertTrue(p.list("agent").isEmpty());
             for(int i=0;i<128;i++)p.grant("agent","one",ReusableApprovals.SESSION,q,s,op);
             assertThrows(IllegalArgumentException.class,()->p.grant("agent","one",ReusableApprovals.SESSION,q,s,op));
             Files.createDirectory(directory.resolve("reusable-access.jsonl"));assertThrows(IllegalStateException.class,()->p.auditUse("policy","agent","ddl_inspection"));
         }
     }
-    @Test void scopesAreCanonicalAndBindingTargetsCannotBeOverridden(){
+    @Test void scopesAreCanonicalAndMysqlSchemaMustMatchDatabase(){
         var profile=Profiles.JSON.createObjectNode().put("id","fixed").put("templateId","mysql").put("url","jdbc:mysql://localhost:3306/app");
-        var resolved=ApprovalScope.resolve(profile,Profiles.JSON.createObjectNode(),Profiles.JSON.createObjectNode());assertEquals("app",resolved.path("database").asText());assertEquals("app",resolved.path("schema").asText());
-        var binding=Profiles.JSON.createObjectNode().put("id","binding").put("database","app").put("schema","app").put("projectId","project").put("environment","prod").put("role","primary");
-        assertThrows(IllegalArgumentException.class,()->ApprovalScope.resolve(profile,binding,Profiles.JSON.createObjectNode().put("database","other")));
-        assertNotEquals(ApprovalScope.resolve(profile,binding,Profiles.JSON.createObjectNode()),ApprovalScope.resolve(profile,binding.deepCopy().put("role","reporting"),Profiles.JSON.createObjectNode()));
+        var resolved=ApprovalScope.resolve(profile,Profiles.JSON.createObjectNode());assertEquals("app",resolved.path("database").asText());assertEquals("app",resolved.path("schema").asText());
+        assertEquals("other",ApprovalScope.resolve(profile,Profiles.JSON.createObjectNode().put("database","other")).path("schema").asText());
+        assertThrows(IllegalArgumentException.class,()->ApprovalScope.resolve(profile,Profiles.JSON.createObjectNode().put("database","app").put("schema","other")));
+        assertThrows(IllegalArgumentException.class,()->ApprovalScope.resolve(profile,Profiles.JSON.createObjectNode().put("database","${SECRET}")));
     }
 }

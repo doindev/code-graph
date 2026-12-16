@@ -49,10 +49,10 @@ class VizIdleTest {
             long original = add();
             nanos.set(Duration.ofMinutes(30).toNanos());
             assertEquals(200, request(server, "/api/p/demo/overview", "GET", "").statusCode());
-            assertEquals(3600, policy.status("demo").remainingSeconds());
+            assertEquals(14400, policy.status("demo").remainingSeconds()); // 4h default TTL
             nanos.set(Duration.ofMinutes(60).toNanos());
             assertEquals(200, request(server, "/api/p/demo/activity", "POST", "").statusCode());
-            nanos.set(Duration.ofMinutes(120).toNanos());
+            nanos.set(Duration.ofMinutes(300).toNanos()); // last activity at 60m + 4h
             var roster = request(server, "/api/projects", "GET", "");
             assertTrue(roster.body().contains("lastActivityAt"));
             assertEquals(1, policy.expireIdle());
@@ -66,7 +66,7 @@ class VizIdleTest {
                     .header("X-Project-Instance", Long.toString(original)).POST(HttpRequest.BodyPublishers.noBody()).build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(404, stale.statusCode());
-            assertEquals(3590, policy.status("demo").remainingSeconds());
+            assertEquals(14390, policy.status("demo").remainingSeconds());
             assertEquals(403, request(server, "/api/settings", "PUT", "{\"projectTtl\":\"2h\"}").statusCode());
         }
     }
@@ -104,7 +104,7 @@ class VizIdleTest {
             assertEquals("1536m", memory.get());
             assertEquals(400, request(server, "/api/settings", "PUT",
                     "{\"projectTtl\":\"10m\",\"graphMemory\":\"1m\"}").statusCode());
-            assertEquals(Duration.ofHours(1), policy.ttl());
+            assertEquals(Duration.ofHours(4), policy.ttl());
             assertEquals(200, request(server, "/api/settings", "PUT",
                     "{\"projectTtl\":\"10m\",\"graphMemory\":\"2g\"}").statusCode());
             assertEquals(Duration.ofMinutes(10), policy.ttl());

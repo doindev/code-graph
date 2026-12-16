@@ -26,13 +26,23 @@ final class JavaCallResolver {
         try {
             if(ref.kind()!=RefKind.CALL) {
                 String owner=ref.from() instanceof SymbolId id?id.qualifiedName():"";
-                String type=type(ref.name(),owner,packageName,fragment.imports());
+                String local=declaredAround(ref.name(),owner);
+                String type=local!=null?local:type(ref.name(),enclosingType(owner),packageName,fragment.imports());
                 return edges(ref,qualified(type).stream().filter(e->e.kind()==NodeKind.TYPE).toList(),"java-type",true);
             }
             CallContext context=ref.context();
             if(context==null)return List.of(); // legacy fragments must be re-extracted, not guessed
             String owner=context.ownerType();
             List<SymbolTable.Entry> targets;
+            if(ref.arity()<0) {
+                // method reference: the arity is fixed by the functional interface, which is not modeled
+                String type=value(context.receiver(),owner,0);
+                targets=context.constructor()
+                        ?members(type,type.substring(type.lastIndexOf('.')+1),true)
+                        :members(type,ref.name(),false);
+                boolean exact=targets.size()==1&&(context.constructor()||targets.stream().allMatch(e->flag(e,"static")||flag(e,"private")||flag(e,"final")||finalOwner(e)));
+                return edges(ref,targets,"java-method-reference",exact);
+            }
             if(context.constructor()) {
                 String type=value(context.receiver(),owner,0);
                 String simple=type.substring(type.lastIndexOf('.')+1);
@@ -288,6 +298,28 @@ final class JavaCallResolver {
         if(wildcard.size()==1)return wildcard.iterator().next();
         if(wildcard.size()>1)return "?";
         return name.contains(".")?name:"?"+name;
+    }
+    /**
+     * A type declared in an enclosing method or type of the referencing symbol: a local class inside the
+     * method, or a nested type of its class. Walks out from the symbol itself, so a method is a scope too.
+     */
+    private String declaredAround(String name,String from) {
+        String erased=erase(name);
+        if(erased.isEmpty()||erased.contains("?"))return null;
+        for(String scope=from;scope.length()>packageName.length();) {
+            String nested=scope+"."+erased;
+            if(qualified(nested).stream().anyMatch(e->e.kind()==NodeKind.TYPE))return nested;
+            int dot=scope.lastIndexOf('.');if(dot<0)break;scope=scope.substring(0,dot);
+        }
+        return null;
+    }
+    /** The innermost type declaring {@code symbol} (the symbol itself when it is a type), or "". */
+    private String enclosingType(String symbol) {
+        for(String scope=symbol;scope.length()>packageName.length();) {
+            if(qualified(scope).stream().anyMatch(e->e.kind()==NodeKind.TYPE))return scope;
+            int dot=scope.lastIndexOf('.');if(dot<0)break;scope=scope.substring(0,dot);
+        }
+        return "";
     }
     static String erase(String input) {
         if(input==null)return "";var out=new StringBuilder();int depth=0;

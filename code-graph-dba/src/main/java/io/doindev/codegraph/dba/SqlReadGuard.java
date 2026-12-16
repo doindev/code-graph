@@ -16,12 +16,8 @@ final class SqlReadGuard {
     static String validate(String sql,java.util.function.BiConsumer<String,String> authorize) {
         return validate(sql,authorize,false);
     }
-    /** Local human sessions may invoke functions; agent policies remain deliberately narrower. */
-    static String validateBrowser(String sql) {
-        return validate(sql,(schema,name)->{},true);
-    }
     private static String validate(String sql,java.util.function.BiConsumer<String,String> authorize,boolean browser) {
-        if(sql==null||sql.isBlank()||sql.length()>16_384)throw new IllegalArgumentException("SQL must contain 1..16384 characters");
+        DbaLimits.sql(sql);
         try {
             var statements=CCJSqlParserUtil.parseStatements(sql,p->p.withTimeOut(500));
             if(statements.size()!=1)throw new IllegalArgumentException("Exactly one statement is required");

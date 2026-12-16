@@ -52,7 +52,7 @@ public final class NameResolver {
                 var result=modules.resolve(ref);
                 if(result.handled()) {
                     if(result.edges().isEmpty())pendingOut.add(ref.unresolved(result.status()));
-                    else edges.addAll(result.edges());
+                    else {edges.addAll(result.edges());edges.addAll(constructors(ref,result.edges(),table));}
                     continue;
                 }
             }
@@ -61,9 +61,33 @@ public final class NameResolver {
                 pendingOut.add(ref);
             } else {
                 edges.addAll(resolved);
+                if (modules != null) edges.addAll(constructors(ref, resolved, table));
             }
         }
         edges.addAll(MethodRelationships.resolve(fragment,table));
+        return edges;
+    }
+
+    /**
+     * {@code new X()} in JavaScript/TypeScript resolves to the class {@code X}; it also runs X's {@code constructor}
+     * method, which is a separate symbol. Class names are capitalised by convention, which bounds the extra lookups.
+     */
+    private static List<Edge> constructors(RawRef ref, List<Edge> resolved, SymbolLookup table) {
+        if (ref.kind() != RefKind.CALL || ref.name().isEmpty() || !Character.isUpperCase(ref.name().charAt(0))) {
+            return List.of();
+        }
+        List<Edge> edges = new ArrayList<>();
+        for (Edge target : resolved) {
+            if (!(target.to() instanceof SymbolId type)) continue;
+            for (SymbolTable.Entry entry : table.byQualifiedName(type.qualifiedName() + ".constructor", type.lang())) {
+                if (entry.kind() == NodeKind.FUNCTION && entry.id().relPath().equals(type.relPath())) {
+                    Edge base = edge(ref, entry, target.confidence(), target.attrs().getOrDefault("resolution", "") + "-constructor");
+                    var attrs = new java.util.HashMap<>(target.attrs());
+                    attrs.put("resolution", base.attrs().get("resolution"));
+                    edges.add(new Edge(base.from(), base.to(), base.kind(), base.confidence(), attrs));
+                }
+            }
+        }
         return edges;
     }
 
@@ -96,6 +120,9 @@ public final class NameResolver {
         if (!sameFile.isEmpty()) {
             return candidates(ref,sameFile,0.95f,"same-file");
         }
+        if (ref.kind() == RefKind.VALUE_REF) {
+            return List.of(); // a bare identifier from elsewhere is as likely a local variable as that declaration
+        }
         List<SymbolTable.Entry> sameDir = candidates.stream()
                 .filter(e -> dirOf(e.id().relPath()).equals(dir)).toList();
         if (!sameDir.isEmpty()) {
@@ -122,6 +149,9 @@ public final class NameResolver {
             case CALL -> entry.kind() == NodeKind.FUNCTION
                     || entry.kind() == NodeKind.TYPE; // constructor call via type name
             case TYPE_REF, EXTENDS, IMPLEMENTS -> entry.kind() == NodeKind.TYPE;
+            // methods and functions stored in a property are reached through an object, never by a bare name
+            case VALUE_REF -> entry.kind() == NodeKind.TYPE || entry.kind() == NodeKind.FUNCTION
+                    && !"true".equals(entry.attrs().get("ecma.method")) && !entry.attrs().containsKey("ecma.assignedTo");
         };
     }
 

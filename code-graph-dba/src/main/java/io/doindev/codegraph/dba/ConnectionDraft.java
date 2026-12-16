@@ -19,7 +19,7 @@ record ConnectionDraft(ObjectNode profile,ObjectNode secret) {
         ObjectNode p=Profiles.JSON.createObjectNode().put("name",Profiles.text(input,"name",120)).put("templateId",template).put("url",url).put("driverClass",driver);
         p.put("color",color(input));
         if(input.has("username"))p.put("username",input.path("username").asText());
-        p.put("readOnly",input.path("readOnly").asBoolean(true));
+        p.put("readOnly",input.path("readOnly").asBoolean(false));assignment(input,p);
         ArrayNode jars=p.putArray("jars"),hashes=p.putArray("hashes");JsonNode supplied=input.path("jars");if(!supplied.isArray()||supplied.isEmpty())supplied=Profiles.JSON.createArrayNode().add(Profiles.text(input,"jar",4096));
         if(supplied.size()>64)throw new IllegalArgumentException("Maximum 64 driver JARs");long total=0;
         for(JsonNode jar:supplied){Path path=Path.of(jar.asText()).toRealPath();if(!Files.isRegularFile(path)||!path.toString().toLowerCase(Locale.ROOT).endsWith(".jar"))throw new IllegalArgumentException("Choose readable JDBC JAR files");total+=Files.size(path);if(total>512L<<20)throw new IllegalArgumentException("Driver bundle exceeds 512 MiB");jars.add(path.toString());hashes.add(DriverBundles.hashFile(path));}
@@ -50,6 +50,17 @@ record ConnectionDraft(ObjectNode profile,ObjectNode secret) {
         if(pool.path("minimumIdle").asInt()>pool.path("maximumPoolSize").asInt(2))throw new IllegalArgumentException("Minimum idle cannot exceed maximum pool size");
         return new ConnectionDraft(p,secret);
     }
+    static final java.util.List<String> ENVIRONMENTS=java.util.List.of("DEV","TEST","STAGE","PROD");
+    /** Repository/environment assignment and agent-visible notes; shared by JDBC and native profiles. */
+    static void assignment(JsonNode input,ObjectNode p){
+        JsonNode repository=input.path("repositoryId");
+        if(!repository.isMissingNode()&&!repository.isNull()&&!repository.asText().isBlank()){try{UUID.fromString(repository.asText());}catch(IllegalArgumentException e){throw new IllegalArgumentException("Invalid repository");}p.put("repositoryId",repository.asText());}
+        JsonNode environment=input.path("environment");
+        if(!environment.isMissingNode()&&!environment.isNull()&&!environment.asText().isBlank())p.put("environment",environment(environment.asText()));
+        String schema=input.path("defaultSchema").asText("").strip();if(schema.length()>256||schema.chars().anyMatch(Character::isISOControl))throw new IllegalArgumentException("Default schema must be at most 256 printable characters");if(!schema.isEmpty())p.put("defaultSchema",schema);
+        String notes=input.path("notes").asText("").strip();if(notes.length()>500)throw new IllegalArgumentException("Notes must be at most 500 characters");if(!notes.isEmpty())p.put("notes",notes);
+    }
+    static String environment(String raw){String value=raw.strip().toUpperCase(Locale.ROOT);if(value.equals("LOCAL"))value="DEV";if(value.equals("STAGING"))value="STAGE";if(value.equals("PRODUCTION"))value="PROD";if(!ENVIRONMENTS.contains(value))throw new IllegalArgumentException("Environment must be DEV, TEST, STAGE or PROD");return value;}
     private static String propertyValue(JsonNode n){if(!n.isValueNode()||n.isNull()||n.asText().length()>32_768)throw new IllegalArgumentException("Property values must be scalar and at most 32768 characters");return n.asText();}
     private static Set<String> keys(ObjectNode a,ObjectNode b){Set<String> keys=new LinkedHashSet<>();a.fieldNames().forEachRemaining(keys::add);b.fieldNames().forEachRemaining(keys::add);return keys;}
     Properties properties(){Properties props=new Properties();if(profile.has("username")&&!profile.path("username").asText().isEmpty())props.setProperty("user",Profiles.expand(profile.path("username").asText()));if(secret.has("password"))props.setProperty("password",Profiles.expand(secret.path("password").asText()));profile.path("properties").fields().forEachRemaining(e->props.setProperty(e.getKey(),Profiles.expand(e.getValue().asText())));secret.path("properties").fields().forEachRemaining(e->props.setProperty(e.getKey(),Profiles.expand(e.getValue().asText())));return props;}

@@ -25,7 +25,9 @@ public final class ShutdownResources implements AutoCloseable {
     }
     /** Never log driver messages, SQL, connection URLs, or credentials. */
     public static void failure(String phase,Throwable failure){
-        String detail=failure.getClass().getSimpleName();
+        // Name the innermost cause's type (wrappers such as UncheckedIOException say nothing); messages stay redacted.
+        Throwable root=failure;for(int depth=0;root.getCause()!=null&&root.getCause()!=root&&depth<16;depth++)root=root.getCause();
+        String detail=root==failure?failure.getClass().getSimpleName():failure.getClass().getSimpleName()+" caused by "+root.getClass().getSimpleName();
         for(Throwable cause=failure;cause!=null;cause=cause.getCause()){
             if(cause instanceof FileSystemException file){
                 detail=cause.getClass().getSimpleName()+" path="+Objects.toString(file.getFile(),"unknown").replaceAll("[\\r\\n]"," ");

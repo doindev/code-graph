@@ -11,8 +11,11 @@ class CgraphMainTest {
         for(String[] invalid:List.of(new String[]{"--yolo=false"},new String[]{"--yolo=true"},new String[]{"--yolo","false"},new String[]{"--no-dba","--yolo"},new String[]{"--no-defaults","--yolo"}))
             assertThrows(IllegalArgumentException.class,()->CgraphMain.effectiveArguments(invalid));
     }
-    @Test void defaultsMatchDesktopInstallAndDoNotOnboardTheCurrentDirectory() {
-        var args=List.of(CgraphMain.effectiveArguments(new String[0]));
+    @Test void defaultsMatchDesktopInstallAndDoNotOnboardTheCurrentDirectory(@org.junit.jupiter.api.io.TempDir java.nio.file.Path home) {
+        String previous=System.getProperty("codegraph.home");System.setProperty("codegraph.home",home.toString());
+        List<String> args;
+        try{args=List.of(CgraphMain.effectiveArguments(new String[0]));}
+        finally{if(previous==null)System.clearProperty("codegraph.home");else System.setProperty("codegraph.home",previous);}
         assertEquals("3000",value(args,"--port")); assertEquals("8137",value(args,"--viz"));
         assertTrue(args.containsAll(List.of("--viz-admin","--dba")));
         assertEquals("hybrid",value(args,"--graph-storage"));assertEquals("1536m",value(args,"--graph-memory"));

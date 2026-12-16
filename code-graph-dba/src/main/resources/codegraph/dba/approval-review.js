@@ -14,7 +14,7 @@ async function start(input){
     document.getElementById('pair-code').value='';document.getElementById('pair').hidden=true;
     const button=document.getElementById('review-open');button.hidden=false;
     const editor=connectionEditor({api,toast:message=>error.textContent=message,saved:()=>{},csrf:()=>csrf});
-    installApprovalUI({api,button,only:session.requestId,reviewConnection:(request,done)=>editor.openProposal(request,done)});
+    installApprovalUI({api,button,only:session.requestId});
   }catch(e){if(input)error.textContent=e.message;}
 }
 const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);

@@ -20,7 +20,7 @@ class ReadPermissionVendorIntegrationTest {
             ObjectNode profile=Profiles.JSON.createObjectNode().put("name","Read permission fixture").put("templateId",vendor).put("url",System.getenv("DBA_REUSABLE_URL"))
                 .put("driverClass",driver).put("jar",System.getenv("DBA_REUSABLE_JAR")).put("username",System.getenv("DBA_REUSABLE_USER")).put("password",System.getenv("DBA_REUSABLE_PASSWORD")).put("readOnly",false);
             String id=profiles.put(null,profile).path("id").asText();var agents=new AgentAccess(directory);String agent=agents.trustedLocal();
-            try(var contexts=new ProjectContexts(profiles,connections,agents);var jobs=new QueryJobs(connections,new DbaConfig(directory,64L<<20,2,100,100,15),agents::alive);var q=new ApprovalQueue(contexts,profiles,agents,jobs)){
+            try(var jobs=new QueryJobs(connections,new DbaConfig(directory,64L<<20,2,100,100,15),agents::alive);var q=new ApprovalQueue(profiles,agents,jobs)){
                 activeJobs=jobs;q.reusable.sessions.register("one",agent,System.currentTimeMillis()+120000);q.reusable.sessions.register("two",agent,System.currentTimeMillis()+120000);
                 String items=schema+".rp_items",other=schema+".rp_other";
                 try(Connection c=connections.open(id);Statement st=c.createStatement()){
@@ -33,6 +33,14 @@ class ReadPermissionVendorIntegrationTest {
                 var options=Profiles.JSON.createObjectNode();options.set("readGrant",grant);
                 q.decide("human",pending.path("id").asText(),ReadPermissions.ACTION,true,options);
                 var complete=finish(q,agent,pending);assertEquals("2",complete.path("job").path("result").path("results").get(0).path("rows").get(0).get(0).asText());
+                // A script whose statements are all SELECTs inside the permission runs without review, read-only and
+                // reference-checked like one SELECT; a write in the script is never covered by SELECT permissions.
+                var script=q.request(agent,"one",request(id,database,schema,"SELECT id FROM "+items+" ORDER BY id; SELECT name FROM "+items+" WHERE id=1"));
+                assertEquals("Every statement is a SELECT within your SELECT permissions",script.path("authorizationReason").asText(),script.toString());
+                var scriptDone=finish(q,agent,script);assertEquals(2,scriptDone.path("job").path("result").path("statementCount").asInt(),scriptDone.toString());
+                assertEquals("First",scriptDone.path("job").path("result").path("results").get(1).path("rows").get(0).get(0).asText(),scriptDone.toString());
+                var mixed=q.request(agent,"one",request(id,database,schema,"SELECT id FROM "+items+"; DELETE FROM "+items));
+                assertEquals("awaiting_approval",mixed.path("state").asText(),mixed.toString());q.cancel(agent,mixed.path("id").asText());
                 var secondSession=q.request(agent,"two",request(id,database,schema,"SELECT id FROM "+items));assertEquals("awaiting_approval",secondSession.path("state").asText());q.cancel(agent,secondSession.path("id").asText());
                 for(String sql:List.of("WITH x AS (SELECT id FROM "+items+") SELECT id FROM x UNION ALL SELECT id FROM "+items,
                     "SELECT COALESCE(name,'empty'), ABS(id), amount FROM "+items+" ORDER BY id","SELECT id, SUM(amount) FROM "+items+" GROUP BY id HAVING SUM(amount)>0")){
@@ -48,21 +56,19 @@ class ReadPermissionVendorIntegrationTest {
                 finish(q,agent,q.request(agent,"one",request(id,database,schema,"SELECT * FROM "+schema+".rp_view")));
                 var rawCatalog=q.request(agent,"one",request(id,database,schema,"SELECT table_name FROM information_schema.tables WHERE table_schema='"+schema+"'"));
                 assertEquals("awaiting_approval",rawCatalog.path("state").asText());q.cancel(agent,rawCatalog.path("id").asText());
-                ObjectNode scope=ApprovalScope.resolve(profiles.get(id),Profiles.JSON.createObjectNode(),Profiles.JSON.createObjectNode().put("database",database).put("schema",schema));
-                ObjectNode catalogArgs=Profiles.JSON.createObjectNode().put("kind","tables");var catalog=TrustedCatalogRead.prepare("dba_get_metadata",scope,catalogArgs);
-                var inspection=request(id,database,schema,catalog.sql());inspection.set("parameters",catalog.parameters());inspection.set("catalogArguments",catalogArgs);
-                var metadata=finish(q,agent,q.trustedCatalog(agent,"one",inspection));var rows=metadata.path("job").path("result").path("results").get(0).path("rows");
-                assertEquals(2,rows.size(),metadata.toString());assertEquals("rp_items",rows.get(0).get(2).asText());
-                for(String kind:List.of("columns","keys","indexes")){
-                    ObjectNode args=Profiles.JSON.createObjectNode().put("kind",kind).put("object","rp_items");var query=TrustedCatalogRead.prepare("dba_get_metadata",scope,args);
-                    var inspect=request(id,database,schema,query.sql());inspect.set("parameters",query.parameters());inspect.set("catalogArguments",args);finish(q,agent,q.trustedCatalog(agent,"one",inspect));
-                }
                 String extra="rp_extra",quoted=vendor.equals("postgresql")?"\"Odd.Name\"":"`Odd.Name`";
                 try(Connection c=connections.open(id);Statement st=c.createStatement()){
                     st.execute((vendor.equals("postgresql")?"CREATE SCHEMA ":"CREATE DATABASE ")+extra);
                     st.execute("CREATE TABLE "+extra+"."+quoted+" (id INT)");st.execute("INSERT INTO "+extra+"."+quoted+" VALUES (1)");
                     if(vendor.equals("postgresql"))st.execute("CREATE FUNCTION public.abs(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT -777'");
                     c.commit();
+                }
+                if(!vendor.equals("postgresql")){
+                    // dba_describe: MySQL/MariaDB report a database as the JDBC catalog, so the schema argument selects it.
+                    String owner="agent:"+agent,describeJob=jobs.describe(owner,id,null,extra,null).path("id").asText();JsonNode described=jobs.status(owner,describeJob);
+                    for(long until=System.nanoTime()+10_000_000_000L;!Set.of("complete","failed").contains(described.path("state").asText())&&System.nanoTime()<until;described=jobs.status(owner,describeJob))Thread.sleep(10);
+                    String listed=described.toString();jobs.remove(owner,describeJob);
+                    assertTrue(listed.contains("Odd.Name"),listed);assertFalse(listed.contains("rp_items"),listed);
                 }
                 String cross="SELECT a.id FROM "+items+" a JOIN "+extra+"."+quoted+" b ON a.id=b.id";
                 var uncovered=q.request(agent,"one",request(id,database,schema,cross));assertEquals("awaiting_approval",uncovered.path("state").asText());q.cancel(agent,uncovered.path("id").asText());

@@ -197,10 +197,10 @@ class DbaHttpAccessTest {
         try(var runtime=new io.doindev.codegraph.dba.DbaRuntime(config,vault,false)){
             var clock=new AtomicLong(System.currentTimeMillis());var filter=new DbaHttpAccess(runtime,clock::get);initialize(filter,"runtime");
             String principal=runtime.trustedLocalAgent();var args=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
-            for(int i=0;i<5;i++){clock.addAndGet(90*60_000);new Exchange("POST","runtime").send(filter);assertDoesNotThrow(()->runtime.agentToolCall(principal,"runtime","dba_get_my_permissions",args));}
+            for(int i=0;i<5;i++){clock.addAndGet(90*60_000);new Exchange("POST","runtime").send(filter);assertDoesNotThrow(()->runtime.agentToolCall(principal,"runtime","get_workspace_context",args));}
             clock.addAndGet(2*DbaHttpAccess.DEFAULT_IDLE_MILLIS+1);var expired=new Exchange("POST","runtime");expired.send(filter);assertEquals(404,expired.status);
-            assertThrows(SecurityException.class,()->runtime.agentToolCall(principal,"runtime","dba_get_my_permissions",args));
-            initialize(filter,"replacement");assertDoesNotThrow(()->runtime.agentToolCall(principal,"replacement","dba_get_my_permissions",args));filter.destroy();
+            assertThrows(SecurityException.class,()->runtime.agentToolCall(principal,"runtime","get_workspace_context",args));
+            initialize(filter,"replacement");assertDoesNotThrow(()->runtime.agentToolCall(principal,"replacement","get_workspace_context",args));filter.destroy();
         }
     }
 

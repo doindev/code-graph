@@ -51,7 +51,7 @@ a:focus-visible, [tabindex]:focus-visible {
   display: flex; align-items: center; flex: 1; min-width: 0; height: 100%;
   gap: 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
 }
-.tool-group, .toolbar-group {
+.toolbar-group {
   display: flex; align-items: center; height: 30px; gap: 3px; padding-right: 8px;
   border-right: 1px solid #34435b; flex-shrink: 0;
 }
@@ -68,7 +68,7 @@ a:focus-visible, [tabindex]:focus-visible {
 [data-root-icon] { display: inline-flex; flex-shrink: 0; }
 [data-root-icon] svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .workspace-welcome { width: min(920px, 100%); padding: clamp(24px, 5vw, 64px); }
-.workspace-welcome h1, #welcome h1 {
+.workspace-welcome h1 {
   color: var(--text); font: 500 clamp(28px, 3vw, 40px)/1.2 var(--ui-font);
   letter-spacing: -1.3px; margin: 18px 0;
 }
@@ -77,22 +77,17 @@ a:focus-visible, [tabindex]:focus-visible {
 }
 .workspace-welcome p { color: var(--muted); line-height: 1.75; }
 .welcome-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 26px 0 12px; }
-.welcome-actions button, .welcome-actions a, #welcome #welcome-add {
+.welcome-actions button, .welcome-actions a {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-height: 36px; padding: 8px 14px; border: 1px solid #34485a; border-radius: 6px;
   background: #1a2737; color: var(--text); text-decoration: none; font: inherit;
 }
-.welcome-actions .welcome-primary, #welcome #welcome-add {
+.welcome-actions .welcome-primary {
   border-color: #398b76; background: #1d5749; color: #d8fff3;
 }
-.welcome-actions a:hover, .welcome-actions button:hover:not(:disabled), #welcome #welcome-add:hover {
+.welcome-actions a:hover, .welcome-actions button:hover:not(:disabled) {
   background: var(--surface-hover); border-color: var(--accent);
 }
-#welcome { overflow: auto; max-height: 100%; }
-#editor-connected { height: 28px; flex-shrink: 0; color: var(--accent); border-color: var(--accent); font-size: 12px; }
-.editor-access-dialog { max-width: min(600px, calc(100vw - 40px)); }
-.editor-access-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.editor-access-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 750px) {
   #workspace-toolbar, #topbar, #toolbar-actions, #workspace-toolbar-actions { gap: 4px; }
   #toolbar-brand { padding: 3px 8px; gap: 4px; }

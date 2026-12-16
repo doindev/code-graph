@@ -3,7 +3,7 @@ import {ApprovalClient} from './approval-client.js';
 import {lucide} from './tree-icons.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const kindName=s=>s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
-export function installApprovalUI({api,button,reviewConnection,only=null}){
+export function installApprovalUI({api,button,only=null}){
   const dialog=el('dialog',undefined,'agent-approval-dialog');dialog.id='agent-approval-dialog';dialog.setAttribute('aria-labelledby','agent-approval-title');
   const title=el('h2','Agent database approvals');title.id='agent-approval-title';
   const error=el('p','','context-error');error.setAttribute('role','alert');
@@ -16,12 +16,17 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
   function render(request){
     list.replaceChildren();list.dataset.job=JSON.stringify(request?.job??null);if(!request){list.append(el('p','No pending agent database requests.'));return;}
     const row=el('article',undefined,'approval-request');row.dataset.approval=request.id;
-    const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':request.type?.startsWith('binding_')?'link':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));row.append(h);
-    row.append(el('p','Agent: '+(request.agentName||request.agentId)+' · '+request.state),el('p',request.purpose||''),el('p',[request.project,request.environment,request.role,request.connectionName,request.database,request.schema].filter(Boolean).join(' · ')));
+    const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));row.append(h);
+    row.append(el('p','Agent: '+(request.agentName||request.agentId)+' · '+request.state),el('p',request.purpose||''),el('p',[request.repositoryName,request.project,request.environment,request.role,request.connectionName,request.database,request.schema].filter(Boolean).join(' · ')));
     if(request.environment){const environment=el('p','Environment: '+request.environment.toUpperCase(),'approval-environment');environment.dataset.environment=request.environment;row.append(environment);}
     if(request.operation)row.append(el('p','Category: '+request.operation.category+' · '+request.operation.reason),el('p',request.operation.limitations||''));
     if(request.permissionScope)row.append(json('Exact reusable scope',request.permissionScope),el('p',request.identityNotice||''),el('p','Always allow matches exact SQL, typed parameters and execution options until revoked. Similar grants only this category and exact scope, either until this MCP session ends or until revoked.'));
     for(const key of ['target','before','after'])if(request[key])row.append(json(key==='target'?'Exact target':key==='before'?'Current configuration':'Proposed configuration',request[key]));
+    if(Array.isArray(request.statementCoverage)&&request.statementCoverage.length>1){
+      const coverage=el('ol',undefined,'statement-coverage');coverage.setAttribute('aria-label','Statements in this script');
+      for(const unit of request.statementCoverage){const li=el('li');const badge=el('span',unit.allowed?'Already allowed':'Needs approval','coverage-badge '+(unit.allowed?'allowed':'pending'));if(unit.rule)badge.title=unit.rule;li.append(badge,document.createTextNode(' '+unit.sql));coverage.append(li);}
+      row.append(el('p','Statements in this script:'),coverage);
+    }
     if(request.sql){const sql=el('textarea');sql.readOnly=true;sql.spellcheck=false;sql.value=request.sql;sql.setAttribute('aria-label','SQL awaiting approval');row.append(sql,json('Parameters',request.parameters),el('p',request.scopeNotice||''),el('p',request.transactionNotice||''));}
     if(request.job)row.append(json('Ephemeral test / execution status',request.job));
     if(request.state!=='awaiting_approval'){list.append(row);return;}
@@ -29,24 +34,40 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
     row.append(el('p','Choosing an approval action confirms the exact request, target, and displayed risks.'));
     const actions=el('div',undefined,'approval-actions');
     // The explicit approval click is the acknowledgement; rendering or dismissing is not.
-    const decide=async(action,extra={})=>{if(extra.saveUntested&&!confirm('Save without a successful connection test?'))return;const outcome=await api('/approvals/'+request.id,'POST',{action,acknowledged:action!=='reject',...extra});render(outcome);client.leases.delete(request.id);client.active=null;active=null;await refresh();await present();};
+    const decide=async(action,extra={})=>{const outcome=await api('/approvals/'+request.id,'POST',{action,acknowledged:action!=='reject',...extra});render(outcome);client.leases.delete(request.id);client.active=null;active=null;await refresh();await present();};
     const reject=el('button','Deny');reject.onclick=safely(()=>decide('reject'));actions.append(reject);
     const add=(text,action,extra={})=>{const b=el('button',text);b.onclick=safely(()=>decide(action,extra));actions.append(b);};
-    if(['connection_create','connection_update'].includes(request.type)){
-      const edit=el('button','Review / edit proposal');edit.onclick=safely(async()=>{editing=true;dialog.close();await reviewConnection(request,async()=>{editing=false;await client.release(request.id).catch(()=>{});active=null;queued.unshift(request.id);await present();});});actions.append(edit);
-      if(request.requiresDriverInstall)row.append(el('p','Review and explicitly install or select the requested JDBC driver before testing or approval.'));
-      else{
-        const test=el('button','Test proposal');test.onclick=safely(async()=>{await api('/approvals/'+request.id+'/test','POST',{});await refresh();});actions.append(test);
-        add('Apply after successful test','approve_once');add('Save untested','approve_once',{saveUntested:true});
-      }
-    }else{
+    {
       add('Allow once','approve_once');
       if(request.selectPermission){
         const selectRead=el('button','Allow SELECTs…');selectRead.disabled=!request.selectPermission.eligible;selectRead.title=request.selectPermission.reason||'';
         selectRead.onclick=safely(async()=>{editing=true;try{await editReadGrant({api,identity:request.agentName||request.agentId,initial:{selectors:request.selectPermission.selectors||[],lifetime:'mcp_session'},request,onSave:readGrant=>decide('allow_selects',{readGrant})});}finally{editing=false;}});
         actions.append(selectRead);if(!request.selectPermission.eligible)row.append(el('small',request.selectPermission.reason));
       }
-      if(request.approvalChoices){
+      // The common choices are buttons; similar-statement rules stay in the menu.
+      const primary=['session_exact','always_exact'];
+      for(const choice of (request.approvalChoices||[]).filter(c=>primary.includes(c.action))){const b=el('button',choice.label);b.title=choice.reason;b.disabled=!choice.enabled;b.onclick=safely(()=>decide(choice.action));actions.append(b);}
+      // Bypass approvals: the button covers this connection, database and schema; its menu widens that to the
+      // whole connection or to every request in this agent session. It lasts until the session ends or is revoked.
+      if(request.bypassAvailable){
+        const connection=request.connectionName||request.target?.connectionName||'this connection',target=request.bypassTarget||connection;
+        const scopes=[
+          {scope:'target',label:`This database and schema (${target})`,title:`Every later request from this agent session to ${target}. Statements that name another database or schema still ask.`},
+          {scope:'connection',label:`This connection (${connection})`,title:`Every later request from this agent session to any database or schema on ${connection}.`},
+          {scope:'session',label:'Everything in this agent session',title:'Every later request from this agent session, on every connection, without asking.'}];
+        const split=el('span',undefined,'approval-split approval-bypass-split'),main=el('button','Bypass approvals','approval-bypass'),arrow=el('button','▾','approval-bypass'),menu=el('div',undefined,'approval-choice-menu');
+        main.title=`Approve this request and ${scopes[0].title[0].toLowerCase()+scopes[0].title.slice(1)} Until the session ends; turn it off under Permissions. Use ▾ for a wider bypass.`;main.onclick=safely(()=>decide('session_bypass',{bypassScope:'target'}));
+        arrow.title='Bypass approvals scope';arrow.setAttribute('aria-label',arrow.title);arrow.setAttribute('aria-haspopup','menu');arrow.setAttribute('aria-expanded','false');menu.setAttribute('role','menu');menu.hidden=true;
+        const dismiss=()=>{menu.hidden=true;arrow.setAttribute('aria-expanded','false');};
+        for(const s of scopes){const item=el('button',s.label);item.setAttribute('role','menuitem');item.dataset.bypassScope=s.scope;item.title=s.title;item.onclick=safely(async()=>{dismiss();await decide('session_bypass',{bypassScope:s.scope});});menu.append(item);}
+        arrow.onclick=()=>{menu.hidden=!menu.hidden;arrow.setAttribute('aria-expanded',String(!menu.hidden));if(!menu.hidden)menu.querySelector('button')?.focus();};
+        split.addEventListener('keydown',event=>{if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();dismiss();arrow.focus();}else if(['ArrowDown','ArrowUp'].includes(event.key)&&!menu.hidden){event.preventDefault();const items=[...menu.querySelectorAll('button')];const i=items.indexOf(document.activeElement);items[(i+(event.key==='ArrowDown'?1:items.length-1))%items.length].focus();}});
+        split.addEventListener('focusout',event=>{if(!split.contains(event.relatedTarget))dismiss();});
+        split.append(main,arrow,menu);actions.append(split);
+      }
+      const secondary=(request.approvalChoices||[]).filter(c=>c.action!=='approve_once'&&!primary.includes(c.action));
+      if(secondary.length){
+        request={...request,approvalChoices:secondary};
         const split=el('span',undefined,'approval-split'),arrow=el('button','▾'),menu=el('div',undefined,'approval-choice-menu');
         arrow.title='Reusable approval choices';arrow.setAttribute('aria-label',arrow.title);arrow.setAttribute('aria-haspopup','menu');arrow.setAttribute('aria-expanded','false');menu.setAttribute('role','menu');menu.hidden=true;
         const dismiss=()=>{menu.hidden=true;arrow.setAttribute('aria-expanded','false');};
@@ -54,8 +75,8 @@ export function installApprovalUI({api,button,reviewConnection,only=null}){
         arrow.onclick=()=>{menu.hidden=!menu.hidden;arrow.setAttribute('aria-expanded',String(!menu.hidden));if(!menu.hidden)menu.querySelector('button')?.focus();};
         split.addEventListener('keydown',event=>{const items=[...menu.querySelectorAll('button')];if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();dismiss();arrow.focus();}else if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)&&!menu.hidden){event.preventDefault();let i=items.indexOf(document.activeElement);i=event.key==='Home'?0:event.key==='End'?items.length-1:(i+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;items[i]?.focus();}});
         split.addEventListener('focusout',event=>{if(!split.contains(event.relatedTarget))dismiss();});
-        split.append([...actions.children].find(b=>b.textContent==="Allow once"),arrow,menu);actions.append(split);
-      }else if(request.eligiblePersistentRead){add('Always allow this read',request.projectId?'always_binding_read':'always_connection_read');}
+        split.append([...actions.children].find(b=>b.textContent==="Allow once"),arrow,menu);reject.after(split);
+      }
     }
     row.append(actions);list.append(row);countdown();
   }

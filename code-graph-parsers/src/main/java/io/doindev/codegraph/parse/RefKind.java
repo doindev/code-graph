@@ -6,6 +6,8 @@ import io.doindev.codegraph.model.EdgeKind;
 public enum RefKind {
     CALL(EdgeKind.CALLS),
     TYPE_REF(EdgeKind.REFERENCES),
+    /** A function or class used as a value (passed, stored or exported), not called; resolved only exactly. */
+    VALUE_REF(EdgeKind.REFERENCES),
     EXTENDS(EdgeKind.EXTENDS),
     IMPLEMENTS(EdgeKind.IMPLEMENTS);
 

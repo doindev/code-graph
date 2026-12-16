@@ -10,6 +10,7 @@ import java.util.Set;
 final class DriverDownloadSettings {
     private final Path file;
     private volatile DriverDownloadConfig current;
+    private volatile String detectedMaven="";
     DriverDownloadSettings(Path data,DriverDownloadConfig startup)throws IOException{
         file=data.resolve("settings.json");
         current=startup;
@@ -19,12 +20,18 @@ final class DriverDownloadSettings {
             JsonNode saved=Profiles.JSON.readTree(file.toFile());
             if(saved.has("driverDownloads"))current=read(saved.path("driverDownloads"),false);
         }
+        // With no explicit or saved choice, prefer installed Maven: it honors ~/.m2/settings.xml proxies, mirrors and trust.
+        try{
+            Path mvn=ExternalMaven.executable(new DriverDownloadConfig("maven","",null,null,false,false));detectedMaven=mvn.toString();
+            if(Boolean.parseBoolean(System.getProperty("codegraph.dba.autoMaven","true"))&&!startup.explicit()&&current==startup&&startup.mode().equals("embedded"))current=new DriverDownloadConfig("maven","",null,null,false,false);
+        }catch(IOException notInstalled){detectedMaven="";}
     }
     DriverDownloadConfig current(){return current;}
     ObjectNode json(){
         var c=current;return Profiles.JSON.createObjectNode().put("mode",c.mode()).put("command",c.command())
             .put("settings",c.settings()==null?"":c.settings().toString()).put("certPem",c.certPem()==null?"":c.certPem().toString())
-            .put("insecureTls",c.insecureTls()).put("defaultSettings",Path.of(System.getProperty("user.home"),".m2","settings.xml").toString());
+            .put("insecureTls",c.insecureTls()).put("defaultSettings",Path.of(System.getProperty("user.home"),".m2","settings.xml").toString())
+            .put("detectedMaven",detectedMaven).put("effectiveSettings",(c.settings()!=null?c.settings():Path.of(System.getProperty("user.home"),".m2","settings.xml")).toString());
     }
     synchronized ObjectNode save(JsonNode input)throws Exception{
         var c=read(input,true);

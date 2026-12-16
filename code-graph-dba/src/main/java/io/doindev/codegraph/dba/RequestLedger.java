@@ -6,7 +6,7 @@ import java.util.*;
 final class RequestLedger {
     private record Entry(String principal,String session,String hash,String id){}
     private final Map<String,Entry> entries=new LinkedHashMap<>();
-    private String key(String principal,String session,String request){return CatalogScanner.hash(principal+"\n"+session+"\n"+request);}
+    private String key(String principal,String session,String request){return Hashes.hash(principal+"\n"+session+"\n"+request);}
     synchronized String lookup(String principal,String session,String request,String hash){
         Entry entry=entries.get(key(principal,session,request));if(entry==null)return null;
         if(!entry.hash.equals(hash))throw new IllegalArgumentException("Request ID was already used for different content");

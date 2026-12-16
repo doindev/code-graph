@@ -1,0 +1,78 @@
+/* Simplified DBA page: repositories, permissions, activity and settings. Shares style.css for dialogs and the connection editor. */
+body.simple-dba{height:auto;min-height:100vh;overflow:auto}
+/* Header: same 36px chrome as the graph page (workspace-theme.css #workspace-toolbar / #toolbar-brand). */
+.simple-dba #workspace-toolbar{position:sticky;top:0;z-index:10}
+.simple-dba #workspace-toolbar-actions{gap:8px;padding-right:12px}
+.simple-dba #toolbar-brand .header-new-tab svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.simple-dba #workspace-toolbar button{height:30px;padding:3px 10px;white-space:nowrap}
+.simple-dba .product{color:var(--muted);padding-left:4px;white-space:nowrap}
+.simple-dba #sections{display:flex;gap:2px;margin-left:4px;flex:1}
+.simple-dba #sections button{background:transparent;border-color:transparent;color:var(--muted);border-radius:5px}
+.simple-dba #sections button[aria-current=page]{color:var(--accent);background:var(--surface-hover);border-color:#46647c}
+.simple-dba .yolo{color:#ffb768;font-weight:600}
+.simple-dba main{max-width:1180px;margin:0 auto;padding:20px}
+.simple-dba .page-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.simple-dba h1{font-size:22px;margin:8px 0}.simple-dba h2{font-size:16px;margin:0}.simple-dba h3{font-size:12px;letter-spacing:.08em;margin:0 0 6px;color:var(--muted)}
+.simple-dba .muted{color:var(--muted)}.simple-dba .warning{color:#ffb768}
+.simple-dba button.primary{background:#1f5b4f;border-color:#2f8a75}.simple-dba button.danger{border-color:#7a3a3a;color:#ffb3b3}
+.simple-dba .actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+/* style.css colours the last action button as the primary one; on this page only .primary is highlighted. */
+.simple-dba main .actions button:last-child:not(.primary){background:#1a2737}.simple-dba main .actions button.danger:last-child{background:transparent}
+.simple-dba .empty{border:1px dashed var(--line);border-radius:8px;padding:24px;text-align:center}
+.repository{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:14px 0;padding:14px 16px}
+.repository>header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px}
+.repository .path{display:block;color:var(--muted);font-size:12px;margin-top:4px;word-break:break-all}
+.environment{border-left:3px solid #3b4b63;padding:6px 0 6px 12px;margin:8px 0}
+.environment.env-test{border-left-color:#5a7fb8}.environment.env-stage{border-left-color:#c79a3b}
+.environment.env-prod{border-left-color:#e05252;background:rgba(224,82,82,.06)}.environment.env-prod h3{color:#ff8a8a}
+.connection{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;border-top:1px solid rgba(255,255,255,.04)}
+.connection:first-of-type{border-top:0}.connection .notes{color:var(--muted);font-size:12px;margin-top:2px}
+.badge{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:10px;font-size:11px;border:1px solid #7a5a2a;color:#ffcf8a}
+table.data{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}
+table.data th,table.data td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+table.data th{color:var(--muted);font-weight:500}table.data tbody tr{cursor:pointer}table.data tbody tr:hover{background:#162233}
+table.data td.sql{font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;max-width:420px;word-break:break-word}
+table.data td.error{color:#ffb3b3;max-width:380px;overflow:hidden;text-overflow:ellipsis}
+table.data tr.disabled{opacity:.5}
+.status.ok{color:#7fe0a8}.status.error{color:#ff8a8a}.status.denied,.status.approval_timeout{color:#ffcf8a}.status.cancelled{color:var(--muted)}
+.permissions{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:14px 0;padding:14px 16px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin:10px 0}
+.filters label{display:flex;flex-direction:column;gap:3px;color:var(--muted);font-size:12px}
+.simple-dba .tabs{display:flex;gap:4px}.simple-dba .tabs [aria-selected=true]{color:var(--accent);border-color:var(--accent)}
+#activity-stats{margin-top:12px}
+.settings-grid{max-width:640px}.settings-grid fieldset{border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
+.settings-grid label{display:flex;flex-direction:column;gap:4px}.checkbox-row{display:flex!important;flex-direction:row!important;align-items:flex-start;justify-content:flex-start;gap:10px;cursor:pointer}
+.checkbox-row input[type=checkbox]{width:16px!important;height:16px;min-width:16px;flex:none;margin:2px 0 0;accent-color:var(--accent,#4f8fd8);cursor:pointer}
+.checkbox-text{display:flex;flex-direction:column;gap:2px;color:var(--text)}.checkbox-text strong{font-size:13px;font-weight:600}.checkbox-text small{font-size:12px}
+.inline-menu{display:flex;gap:8px}
+.path-field{display:flex;gap:6px}.path-field input{flex:1}
+#repository-dialog{min-width:min(560px,92vw)}#repository-form{display:flex;flex-direction:column;gap:10px}
+#row-detail{width:min(900px,94vw)}#row-detail pre{max-height:70vh;overflow:auto;white-space:pre-wrap;word-break:break-word}
+#toast{position:fixed;bottom:16px;right:16px;max-width:480px;padding:10px 14px;background:#1b2a3c;border:1px solid var(--line);border-radius:6px;z-index:100}
+/* Approval prompt additions: per-statement coverage and a prominent production badge. */
+.statement-coverage{font-family:ui-monospace,Consolas,monospace;font-size:12px;max-height:200px;overflow:auto}
+.coverage-badge{font-family:system-ui,sans-serif;font-size:11px;padding:0 6px;border-radius:8px;margin-right:6px}
+.coverage-badge.allowed{background:#1f5b4f}.coverage-badge.pending{background:#6b4a1a}
+.approval-environment[data-environment=PROD],.approval-environment[data-environment=prod]{color:#fff;background:#b83232;padding:4px 10px;border-radius:4px;display:inline-block;font-weight:700}
+
+/* Folder picker: same look as the graph page's "Add project" picker (viz/style.css #browse-*), hosted in a <dialog>
+   so it stacks above the Add repository dialog. */
+.simple-dba #browse-overlay{padding:0;margin:auto;border:0;background:transparent;box-shadow:none;width:fit-content;height:fit-content;max-width:none;max-height:none;overflow:visible}
+.simple-dba #browse-overlay::backdrop{background:rgba(5,7,12,.7);backdrop-filter:none}
+#browse-card{background:var(--panel-solid);border:1px solid var(--border);border-radius:8px;width:min(560px,92vw);max-height:84vh;display:flex;flex-direction:column;padding-bottom:12px;color:var(--text)}
+#browse-card .panel-title{padding:8px 12px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-dim);border-bottom:1px solid var(--border)}
+#browse-path{font-family:"Cascadia Code","JetBrains Mono",Consolas,"SF Mono",monospace;font-size:12px;color:#7dcfff;padding:8px 16px;border-bottom:1px solid var(--border);word-break:break-all}
+#browse-list{list-style:none;margin:0;padding:0;overflow-y:auto;min-height:120px;max-height:50vh;margin-bottom:10px}
+.browse-entry{display:flex;align-items:center;gap:8px;padding:6px 16px;cursor:pointer;border-bottom:1px solid #1a2030}
+.browse-entry:hover{background:#1a2233}
+.browse-up{color:var(--text-dim)}
+.folder-icon{width:18px;text-align:center;flex-shrink:0}
+.browse-name{font-family:"Cascadia Code","JetBrains Mono",Consolas,"SF Mono",monospace;font-size:12px;word-break:break-all}
+.repo-badge{margin-left:auto;flex-shrink:0;font-size:10px;text-transform:uppercase;letter-spacing:.06em;padding:1px 7px;border-radius:9px;color:#9ece6a;border:1px solid #3a4d2c;background:#10141f}
+.browse-empty{padding:10px 16px;color:var(--text-dim);font-style:italic}
+#browse-error{margin:0 16px 10px}
+#browse-actions{display:flex;gap:8px;justify-content:center}
+#browse-add{border-color:var(--accent);color:var(--accent)}
+#browse-add:hover{background:#1e2942}
+.connection-editor textarea{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:8px;font:inherit;line-height:1.4;resize:vertical;min-height:56px}
+.connection-editor textarea:focus{outline:none;border-color:var(--accent,#4f8fd8)}

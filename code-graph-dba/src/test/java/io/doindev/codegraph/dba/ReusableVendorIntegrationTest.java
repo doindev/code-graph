@@ -21,7 +21,7 @@ class ReusableVendorIntegrationTest {
             ObjectNode draft=Profiles.JSON.createObjectNode().put("name","Owned approval fixture").put("templateId",vendor).put("url",System.getenv("DBA_REUSABLE_URL"))
                     .put("driverClass",driver).put("jar",System.getenv("DBA_REUSABLE_JAR")).put("username",System.getenv("DBA_REUSABLE_USER")).put("password",System.getenv("DBA_REUSABLE_PASSWORD")).put("readOnly",false);
             String connection=profiles.put(null,draft).path("id").asText();AgentAccess agents=new AgentAccess(directory);String principal=agents.trustedLocal();
-            try(var contexts=new ProjectContexts(profiles,connections,agents);var jobs=new QueryJobs(connections,new DbaConfig(directory,64L<<20,2,100,100,15),agents::alive);var approvals=new ApprovalQueue(contexts,profiles,agents,jobs)){
+            try(var jobs=new QueryJobs(connections,new DbaConfig(directory,64L<<20,2,100,100,15),agents::alive);var approvals=new ApprovalQueue(profiles,agents,jobs)){
                 activeJobs=jobs;
                 approvals.reusable.sessions.register("one",principal,System.currentTimeMillis()+120000);approvals.reusable.sessions.register("two",principal,System.currentTimeMillis()+120000);
                 String table=schema+".qa_items";
@@ -43,10 +43,6 @@ class ReusableVendorIntegrationTest {
                 submit(approvals,principal,connection,"EXPLAIN SELECT id FROM "+table,ReusableApprovals.SESSION,"one");
                 String inspection;
                 if(vendor.equals("postgresql")){
-                    var request=base(connection,"SELECT 1");var scope=ApprovalScope.resolve(profiles.get(connection),Profiles.JSON.createObjectNode(),request);
-                    var q=TrustedCatalogRead.prepare("dba_get_object_ddl",scope,Profiles.JSON.createObjectNode().put("object","qa_view"));request.put("sql",q.sql());request.set("parameters",q.parameters());
-                    var pending=approvals.trustedCatalog(principal,"one",request);approvals.decide("human",pending.path("id").asText(),ReusableApprovals.SIMILAR,true);finish(approvals,principal,pending);
-                    request.put("requestId",UUID.randomUUID().toString());var again=approvals.trustedCatalog(principal,"two",request);assertTrue(again.has("matchedPolicy"));finish(approvals,principal,again);
                     inspection="CREATE FUNCTION public.qa_plus(x INT) RETURNS INT LANGUAGE SQL SECURITY INVOKER AS $$ SELECT x+1 $$";
                 }else{
                     submit(approvals,principal,connection,"SHOW CREATE TABLE "+table,ReusableApprovals.SIMILAR,"one");

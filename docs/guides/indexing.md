@@ -88,5 +88,5 @@ always-ignored directories (`.git`, `node_modules`, `target`, `build`, ...), and
 
 `FileSnapshotStore` keeps a compact binary snapshot (`graph.snapshot`) plus an append-only
 delta journal, written atomically (temp file + `ATOMIC_MOVE`); a torn journal tail from a crash
-is ignored on replay. Durable mirrors (H2, Neo4j, ArangoDB) consume the same ordered delta
+is ignored on replay. Durable mirrors (H2, ArangoDB) consume the same ordered delta
 stream asynchronously — a slow mirror never stalls indexing.

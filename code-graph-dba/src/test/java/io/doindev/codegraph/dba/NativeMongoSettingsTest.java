@@ -54,18 +54,18 @@ class NativeMongoSettingsTest {
             var operations=new NativeOperations(profiles,jobs)){
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Mongo").put("templateId","mongodb-native").put("url","mongodb://127.0.0.1:1").put("readOnly",false));
             var input=profileTarget(profile,"app","items");input.set("command",command("\"expireAfterSeconds\":30"));
-            var review=operations.prepareBrowser("human",input);String id=review.path("id").asText();
+            var review=NativeReview.prepare(operations,"human",input);String id=review.path("id").asText();
             assertTrue(review.path("destructive").asBoolean());assertFalse(review.path("eligiblePersistentRead").asBoolean());
             assertEquals("app.items",review.path("affectedNamespaces").get(0).asText());
             assertTrue(review.path("transactionNotice").asText().contains("delete"));
             assertEquals(0,operations.telemetry().path("clients").asInt());
-            assertThrows(SecurityException.class,()->operations.applyBrowser("other",id));
+            assertThrows(SecurityException.class,()->NativeReview.apply(operations,"other",id));
             var changed=input.deepCopy();changed.withObject("command").put("expireAfterSeconds",0);
             assertThrows(IllegalArgumentException.class,()->operations.validate(review,changed));
-            operations.discardBrowser("human",id);assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
-            assertThrows(SecurityException.class,()->operations.applyBrowser("human",id));
+            NativeReview.discard("human",id);assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            assertThrows(SecurityException.class,()->NativeReview.apply(operations,"human",id));
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("readOnly",true));
-            assertThrows(IllegalArgumentException.class,()->operations.prepareBrowser("human",input));
+            assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(operations,"human",input));
         }
     }
 
@@ -97,8 +97,8 @@ class NativeMongoSettingsTest {
         return Objects.requireNonNull(System.getenv("NATIVE_TEST_PORT"));
     }
     private com.fasterxml.jackson.databind.JsonNode apply(NativeOperations operations,QueryJobs jobs,ObjectNode input)throws Exception{
-        String id=operations.prepareBrowser("human",input).path("id").asText();
-        var done=ConnectionSetupTest.await(jobs,"human",operations.applyBrowser("human",id));
+        String id=NativeReview.prepare(operations,"human",input).path("id").asText();
+        var done=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(operations,"human",id));
         jobs.remove("human",done.path("id").asText());return done;
     }
     private ObjectNode setting(ObjectNode profile,String database,String collection,String settings)throws Exception{
@@ -118,9 +118,9 @@ class NativeMongoSettingsTest {
                     db.runCommand(org.bson.Document.parse("{createIndexes:'items',indexes:[{key:{at:1},name:'expiry',expireAfterSeconds:3600}]}"));
                     var before=db.listCollections().filter(new org.bson.Document("name","items")).first();
                     var input=setting(profile,database,"items","\"index\":{\"name\":\"expiry\",\"expireAfterSeconds\":7200}");
-                    var prepared=operations.prepareBrowser("human",input);
+                    var prepared=NativeReview.prepare(operations,"human",input);
                     assertEquals(3600,((Number)db.getCollection("items").listIndexes().into(new ArrayList<>()).stream().filter(i->i.getString("name").equals("expiry")).findFirst().orElseThrow().get("expireAfterSeconds")).intValue());
-                    operations.discardBrowser("human",prepared.path("id").asText());
+                    NativeReview.discard("human",prepared.path("id").asText());
                     var done=apply(operations,jobs,input);assertEquals("complete",done.path("state").asText(),done.toPrettyString());
                     assertEquals(7200,((Number)db.getCollection("items").listIndexes().into(new ArrayList<>()).stream().filter(i->i.getString("name").equals("expiry")).findFirst().orElseThrow().get("expireAfterSeconds")).intValue());
                     assertEquals(before.get("info"),db.listCollections().filter(new org.bson.Document("name","items")).first().get("info"));
@@ -157,10 +157,6 @@ class NativeMongoSettingsTest {
                     assertEquals("not_started",done.path("outcome").asText());jobs.remove("human",done.path("id").asText());
                     done=ConnectionSetupTest.await(jobs,"human",jobs.local("human",selected.connectionId(),job->{job.cancelled=true;return NativeMutations.execute(lease,selected,input.path("command"),job,()->fail("Cancelled command reached write"));},()->{}));
                     assertEquals("not_started",done.path("outcome").asText());jobs.remove("human",done.path("id").asText());
-                    var tree=ConnectionSetupTest.await(jobs,"human",operations.tree("human",profileTarget(profile,database,"").put("kind","native_collections")));
-                    assertEquals("complete",tree.path("state").asText(),tree.toPrettyString());
-                    assertTrue(tree.path("result").path("nodes").toString().contains("\"name\":\"series\""));
-                    assertFalse(tree.path("result").path("nodes").toString().contains("system.buckets"));jobs.remove("human",tree.path("id").asText());
                     assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
                 }finally{db.drop();}
             }
@@ -174,10 +170,9 @@ class NativeMongoSettingsTest {
             var authorization=new AgentAuthorization(automatic,state);var agents=new AgentAccess(state,authorization);
             var sessions=new McpSessions(System::currentTimeMillis);authorization.sessions(sessions);
             try(var profiles=new Profiles(state,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);
-                var contexts=new ProjectContexts(profiles,jdbc,agents,System::currentTimeMillis,false);
                 var jobs=new QueryJobs(jdbc,new DbaConfig(state,256L<<20,2,100,100,10),owner->true);
-                var operations=new NativeOperations(profiles,jobs,contexts);var clients=new NativeConnections(profiles);
-                var requests=new AgentRequests(profiles,jdbc,new ConnectionSetup(profiles,jobs),contexts,agents,jobs)){
+                var operations=new NativeOperations(profiles,jobs);var clients=new NativeConnections(profiles);
+                var requests=new AgentRequests(profiles,new ConnectionSetup(profiles,jobs),agents,jobs)){
                 requests.nativeOperations(operations);requests.sessions(sessions);String principal=agents.trustedLocal(),session=UUID.randomUUID().toString();sessions.register(session,principal,System.currentTimeMillis()+300000);
                 var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Mongo").put("templateId","mongodb-native").put("url","mongodb://127.0.0.1:"+port).put("readOnly",false));
                 try(var lease=clients.acquire(profile.path("id").asText())){

@@ -7,10 +7,9 @@ import java.util.*;
 /** One bounded, escaped presentation shared by desktop and browser notifications. */
 final class ApprovalPresentation {
     private ApprovalPresentation(){}
-    static boolean complex(JsonNode r){return Set.of("connection_create","connection_update").contains(r.path("type").asText())||r.path("requiresDriverInstall").asBoolean();}
     static ObjectNode safe(JsonNode source){
         ObjectNode out=Profiles.JSON.createObjectNode();
-        for(String key:List.of("id","type","agentId","agentName","identityNotice","operation","permissionScope","approvalChoices","selectPermission","purpose","detail","project","projectId","environment","role","connectionName","database","schema","before","after","target","sql","parameters","classification","mutation","destructive","eligiblePersistentRead","scopeNotice","transactionNotice","expiresAt","requiresDriverInstall"))
+        for(String key:List.of("id","type","agentId","agentName","identityNotice","operation","permissionScope","approvalChoices","selectPermission","purpose","detail","project","projectId","environment","role","connectionName","database","schema","before","after","target","sql","parameters","classification","mutation","destructive","eligiblePersistentRead","scopeNotice","transactionNotice","expiresAt","requiresDriverInstall","statementCoverage","repositoryName","bypassAvailable","bypassTarget"))
             if(source.has(key))out.set(key,source.path(key).deepCopy());
         scrub(out);return out;
     }
@@ -26,29 +25,49 @@ final class ApprovalPresentation {
     /** Explain the actual offered choices, including transport/session restrictions after SQL classification. */
     static String reusableUnavailable(JsonNode request){
         if(request.path("selectPermission").path("eligible").asBoolean())return "";
-        var reasons=new LinkedHashSet<String>();boolean hasReusable=false;
+        var reasons=new LinkedHashSet<String>();boolean hasReusable=false,anyEnabled=false;
         for(JsonNode choice:request.path("approvalChoices")){
             if(choice.path("action").asText().equals("approve_once"))continue;
             hasReusable=true;
-            if(choice.path("enabled").asBoolean())return "";
+            if(choice.path("enabled").asBoolean()){anyEnabled=true;continue;}
             String reason=choice.path("reason").asText();if(!reason.isBlank())reasons.add(reason);
         }
-        if(!hasReusable)return "";
-        return "Only Allow once is available. "+(reasons.isEmpty()?"This request does not qualify for reusable approval.":String.join("; ",reasons));
+        if(!hasReusable||anyEnabled&&reasons.isEmpty())return "";
+        String why=reasons.isEmpty()?"This request does not qualify for reusable approval.":String.join("; ",reasons);
+        return anyEnabled?"Similar-statement rules are unavailable. "+why:"Only Allow once is available. "+why;
     }
+    /** Everything needed to decide, in decision order, so the desktop prompt never requires a browser. */
     static String html(JsonNode source){
         JsonNode r=safe(source);StringBuilder s=new StringBuilder("<html><body style='font-family: sans-serif; color:#e8edf5; background-color:#202735; margin:14px'>");
-        field(s,"Request",r.path("type").asText("live_sql").replace('_',' '));field(s,"Agent",r.path("agentName").asText(r.path("agentId").asText()));field(s,"Identity",r.path("identityNotice").asText());
-        if(r.has("operation")){field(s,"Operation category",r.path("operation").path("category").asText());field(s,"Eligibility",r.path("operation").path("reason").asText());field(s,"Limitations",r.path("operation").path("limitations").asText());}
-        field(s,"Approval choices",reusableUnavailable(r));
-        if(r.has("permissionScope"))field(s,"Exact reusable scope",r.path("permissionScope").toPrettyString());
-        if(r.has("approvalChoices"))field(s,"Permission lifetime","Allow once: this request only. Always allow: exact SQL, parameter values and options until revoked. Session similar: this category until the requesting MCP session ends. Always similar: this category until revoked. No other database, schema, binding or role is included.");
+        String env=r.path("environment").asText("").toUpperCase(Locale.ROOT);
+        if(!env.isBlank()){
+            String style=env.equals("PROD")?"color:#ffffff;background-color:#b83232":env.equals("STAGE")?"color:#1b1b1b;background-color:#e0b050":"color:#e8edf5;background-color:#2f4a66";
+            s.append("<table width='100%' cellpadding='8' style='").append(style).append("'><tr><td style='font-size:16pt'><b>").append(escape(env)).append("</b>");
+            String target=String.join(" · ",java.util.stream.Stream.of(r.path("connectionName").asText(""),r.path("repositoryName").asText("")).filter(v->!v.isBlank()).toList());
+            if(!target.isBlank())s.append(" &nbsp; ").append(escape(target));
+            s.append("</td></tr></table>");
+        }
+        field(s,"Agent",r.path("agentName").asText(r.path("agentId").asText()));
         field(s,"Purpose",r.path("purpose").asText());
+        String where=String.join(" · ",java.util.stream.Stream.of(env.isBlank()?r.path("connectionName").asText(""):"",r.path("database").asText(""),r.path("schema").asText("")).filter(v->!v.isBlank()).toList());
+        field(s,"Target",where);
+        field(s,"SQL",r.path("sql").asText());
+        if(r.path("statementCoverage").size()>1){
+            s.append("<p><b>Statements</b></p><table cellpadding='3'>");int i=0;
+            for(JsonNode unit:r.path("statementCoverage")){i++;boolean ok=unit.path("allowed").asBoolean();
+                s.append("<tr><td valign='top' style='color:").append(ok?"#7fe0a8":"#ffcf8a").append("'><b>").append(ok?"✓ Already allowed":"● Needs approval").append("</b></td><td valign='top'>").append(i).append(".</td><td><code>").append(escape(unit.path("sql").asText())).append("</code></td></tr>");}
+            s.append("</table>");
+        }
+        if(r.path("parameters").size()>0)field(s,"Parameters",r.path("parameters").toPrettyString());
+        field(s,"Approval choices",reusableUnavailable(r));
+        if(r.has("approvalChoices"))field(s,"What each choice allows","Allow once: this request only.\nAlways allow this session: this exact statement, until this agent session ends.\nAlways allow: this exact statement on this target, for all local agents, until revoked in /dba → Permissions.\nSimilar statements (▾ menu): the same category of statement on this exact target."+(r.path("bypassAvailable").asBoolean()?"\nBypass approvals: this request and every later request from this agent session to "+r.path("bypassTarget").asText("this target")+", without asking, until the session ends or you turn it off in /dba → Permissions. Statements that name another database or schema still ask. Its menu widens this to the whole connection, or to every request in the session.":""));
+        if(r.has("operation")){field(s,"Operation category",r.path("operation").path("category").asText());field(s,"Limitations",r.path("operation").path("limitations").asText());}
+        field(s,"Request",r.path("type").asText("live_sql").replace('_',' '));field(s,"Identity",r.path("identityNotice").asText());
         field(s,"Browser workspace",r.path("detail").asText());
-        if(r.has("environment"))s.append("<p style='color:#ffb768;font-size:18pt'><b>Environment: ").append(escape(r.path("environment").asText().toUpperCase(Locale.ROOT))).append("</b></p>");
-        for(String key:List.of("project","environment","role","connectionName","database","schema"))field(s,key,r.path(key).asText());
-        for(String key:List.of("target","before","after","parameters","classification"))if(r.has(key))field(s,key,r.path(key).toPrettyString());
-        field(s,"SQL",r.path("sql").asText());field(s,"Scope",r.path("scopeNotice").asText());field(s,"Transaction",r.path("transactionNotice").asText());
+        for(String key:List.of("project","role"))field(s,key,r.path(key).asText());
+        for(String key:List.of("before","after","classification"))if(r.has(key))field(s,key,r.path(key).toPrettyString());
+        if(r.has("permissionScope"))field(s,"Exact reusable scope",r.path("permissionScope").toPrettyString());
+        field(s,"Transaction",r.path("transactionNotice").asText());
         return s.append("</body></html>").toString();
     }
     private static void field(StringBuilder s,String label,String value){

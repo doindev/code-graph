@@ -61,6 +61,29 @@ class PagedGraphTest {
         assertFalse(Files.exists(directory));
     }
 
+    @Test void scanAllEdgesVisitsEachEdgeOnceFilteredByKindFromTheKey() {
+        try (var storage = new GraphStorage(true, 32L << 20)) {
+            var paged = (PagedGraph) storage.create();
+            var memory = new InMemoryCodeGraph();
+            EdgeKind[] kinds = EdgeKind.values();
+            var nodes = java.util.stream.IntStream.range(0, 60).mapToObj(PagedGraphTest::node).toList();
+            var edges = java.util.stream.IntStream.range(0, 400).mapToObj(i -> new Edge(node(i % 60).id(), node((i * 17 + 1) % 60).id(),
+                    kinds[i % kinds.length], i % 5 == 0 ? .5f : 1f, Map.of())).toList();
+            memory.apply(new GraphDelta(1, List.of(), nodes, edges, List.of()));
+            paged.rebuild(b -> { nodes.forEach(b::node); edges.forEach(b::edge); return null; });
+            for (Set<EdgeKind> filter : List.of(Set.<EdgeKind>of(), Set.of(EdgeKind.CALLS), Set.of(EdgeKind.REFERENCES, EdgeKind.IMPORTS, kinds[kinds.length - 1]))) {
+                var expected = new ArrayList<String>();
+                for (Node n : nodes) memory.edges(n.id(), Direction.OUT, filter).forEach(e -> expected.add(e.toString()));
+                var fromMemory = new ArrayList<String>(); memory.scanAllEdges(filter, e -> fromMemory.add(e.toString()));
+                var fromDisk = new ArrayList<String>(); paged.scanAllEdges(filter, e -> fromDisk.add(e.toString()));
+                Collections.sort(expected); Collections.sort(fromMemory); Collections.sort(fromDisk);
+                assertFalse(expected.isEmpty());
+                assertEquals(expected, fromMemory, "in-memory scan for " + filter);
+                assertEquals(expected, fromDisk, "paged scan for " + filter);
+            }
+        }
+    }
+
     @Test @Timeout(60) void compoundReadersSeeOneGeneration() throws Exception {
         try (var storage = new GraphStorage(true, 32L << 20); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var graph = (PagedGraph) storage.create(); load(graph, 10, 10);

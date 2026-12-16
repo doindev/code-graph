@@ -79,7 +79,7 @@ public final class Profiles implements AutoCloseable {
         try{return ConnectionDraft.create(merged,secret);}catch(IllegalArgumentException e){throw e;}catch(Exception e){throw new IllegalArgumentException("Invalid connection settings; check readable driver files");}finally{secret.removeAll();}
     }
     synchronized ObjectNode saveDraft(String id,ConnectionDraft draft,String validation)throws IOException {
-        for(JsonNode existing:state.path("connections"))if(!existing.path("id").asText().equals(id)&&nameKey(existing.path("name").asText()).equals(nameKey(draft.profile().path("name").asText())))throw new IllegalArgumentException("Connection names must be unique (ignoring case and surrounding spaces)");
+        for(JsonNode existing:state.path("connections"))if(!existing.path("id").asText().equals(id)&&sameRepository(existing,draft.profile())&&nameKey(existing.path("name").asText()).equals(nameKey(draft.profile().path("name").asText())))throw new IllegalArgumentException("Connection names must be unique within a repository (ignoring case and surrounding spaces)");
         if(id==null){if(state.path("connections").size()>=64)throw new IllegalArgumentException("Maximum 64 profiles");id=UUID.randomUUID().toString();}
         ObjectNode old=state.path("connections").has(id)?get(id):JSON.createObjectNode();
         if(!old.isEmpty())authorizationChanged.accept(id);
@@ -103,18 +103,11 @@ public final class Profiles implements AutoCloseable {
         ObjectNode current=get(id);if(!input.path("expectedName").asText().equals(current.path("name").asText()))throw new IllegalArgumentException("Connection name changed; refresh and retry");
         authorizationChanged.accept(id);
         String name=Profiles.text(input,"name",128).strip();if(name.chars().anyMatch(Character::isISOControl))throw new IllegalArgumentException("Connection name cannot contain control characters");
-        for(JsonNode p:state.path("connections"))if(!p.path("id").asText().equals(id)&&nameKey(p.path("name").asText()).equals(nameKey(name)))throw new IllegalArgumentException("Connection names must be unique");
+        for(JsonNode p:state.path("connections"))if(!p.path("id").asText().equals(id)&&sameRepository(p,current)&&nameKey(p.path("name").asText()).equals(nameKey(name)))throw new IllegalArgumentException("Connection names must be unique within a repository");
         ObjectNode next=state.deepCopy();((ObjectNode)next.path("connections").path(id)).put("name",name).put("authorizationRevision",UUID.randomUUID().toString());save(next);state=next;return publicProfile(get(id));
     }
     public static ObjectNode publicProfile(JsonNode p){ObjectNode result=p.deepCopy();result.remove(List.of("credentialRef","credentialRefs"));result.put("color",p.path("color").asText("transparent"));result.put("hasCredential",!SecretRecords.refs(p).isEmpty());return result;}
-    static ObjectNode agentProfile(JsonNode p){
-        ObjectNode result=JSON.createObjectNode();for(String key:List.of("id","name","templateId","transport","nativeOptions","url","driverClass","username","readOnly","color","validationStatus","driverBundle","hashes","pool","keyValidation","agentProvenance"))if(p.has(key))result.set(key,p.path(key).deepCopy());
-        ObjectNode properties=result.putObject("properties");Set<String> hidden=new HashSet<>();p.path("secretPropertyNames").forEach(n->hidden.add(n.asText()));p.path("properties").fields().forEachRemaining(e->{String key=e.getKey().toLowerCase(Locale.ROOT);if(!hidden.contains(e.getKey())&&!key.contains("password")&&!key.contains("secret")&&!key.contains("token")&&!key.contains("private_key")&&!key.contains("privatekey"))properties.set(e.getKey(),e.getValue().deepCopy());});
-        ArrayNode secretNames=result.putArray("writeOnlyPropertyNames");hidden.stream().sorted().forEach(secretNames::add);result.put("hasCredential",!SecretRecords.refs(p).isEmpty());return result;
-    }
-    synchronized ObjectNode markAgentCreated(String id,String agent,String requestId)throws IOException{ObjectNode next=state.deepCopy();ObjectNode p=(ObjectNode)next.path("connections").path(id);p.putObject("agentProvenance").put("agentId",agent).put("requestId",requestId).put("createdAt",System.currentTimeMillis());save(next);state=next;return agentProfile(p);}
     public synchronized ArrayNode publicList(){ArrayNode out=JSON.createArrayNode();list().forEach(p->out.add(publicProfile(p)));return out;}
-    synchronized ArrayNode reorder(JsonNode input)throws IOException{JsonNode ids=input.path("ids");ObjectNode current=state.withObject("connections");if(!ids.isArray()||ids.size()!=current.size())throw new IllegalArgumentException("Connection list changed; refresh before reordering");ObjectNode ordered=JSON.createObjectNode();for(JsonNode value:ids){if(!value.isTextual()||!current.has(value.asText())||ordered.has(value.asText()))throw new IllegalArgumentException("Order must contain every connection ID exactly once");ordered.set(value.asText(),current.path(value.asText()).deepCopy());}ObjectNode next=state.deepCopy();next.set("connections",ordered);save(next);state=next;return publicList();}
     Properties credentials(ObjectNode p) {
         ConnectionDraft draft=new ConnectionDraft(p,SecretRecords.read(vault,p));try{draft.validateKey();return draft.properties();}finally{draft.clear();}
     }
@@ -135,6 +128,15 @@ public final class Profiles implements AutoCloseable {
     static String expand(String value){if(value.replaceAll("\\$\\{[A-Za-z_][A-Za-z0-9_]*}","").contains("${"))throw new IllegalArgumentException("Invalid environment placeholder; use ${ENV_VAR_NAME}");Matcher m=Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)}").matcher(value);StringBuilder out=new StringBuilder();
         while(m.find()){String v=System.getenv(m.group(1));if(v==null)throw new IllegalArgumentException("Unresolved environment placeholder");m.appendReplacement(out,Matcher.quoteReplacement(v));}m.appendTail(out);return out.toString();}
     static String text(JsonNode n,String key,int max){String value=n.path(key).asText("");if(value.isBlank()||value.length()>max)throw new IllegalArgumentException("Missing/oversize "+key);return value;}
+    static boolean sameRepository(JsonNode a,JsonNode b){return a.path("repositoryId").asText("").equals(b.path("repositoryId").asText(""));}
+    /** Assigns a connection to a repository and environment without touching credentials (migration and the editor's move action). */
+    synchronized ObjectNode assign(String id,String repositoryId,String environment)throws IOException{
+        ObjectNode current=get(id);ObjectNode next=state.deepCopy();ObjectNode p=(ObjectNode)next.path("connections").path(id);
+        ObjectNode probe=Profiles.JSON.createObjectNode().put("repositoryId",repositoryId==null?"":repositoryId).put("environment",environment==null?"":environment);
+        ConnectionDraft.assignment(probe,p);
+        for(JsonNode other:state.path("connections"))if(!other.path("id").asText().equals(id)&&sameRepository(other,p)&&nameKey(other.path("name").asText()).equals(nameKey(current.path("name").asText())))throw new IllegalArgumentException("Connection names must be unique within a repository");
+        authorizationChanged.accept(id);p.put("authorizationRevision",UUID.randomUUID().toString());save(next);state=next;return publicProfile(get(id));
+    }
     static String nameKey(String name){return java.text.Normalizer.normalize(name.strip(),java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);}
     @Override public synchronized void close() throws IOException {try{if(lock.isValid())lock.release();}finally{lockChannel.close();}}
 }

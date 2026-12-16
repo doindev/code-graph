@@ -71,7 +71,6 @@
     <module>code-graph-tools</module>
     <module>code-graph-mcp</module>
     <module>code-graph-store-h2</module>
-    <module>code-graph-store-neo4j</module>
     <module>code-graph-store-arangodb</module>
     <module>code-graph-linker</module>
     <module>code-graph-viz</module>
@@ -87,12 +86,15 @@
     <maven.compiler.release>${java.version}</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <junit.version>5.11.4</junit.version>
-    <jackson.version>2.18.2</jackson.version>
+    <jackson.version>2.22.4</jackson.version>
+    <!-- 4.2 for lettuce; the ArangoDB store overrides it with 4.1 for vert.x. -->
+    <netty.version>4.2.22.Final</netty.version>
+    <plexus-utils.version>3.6.4</plexus-utils.version>
     <testcontainers.version>1.21.3</testcontainers.version>
     <tree-sitter.version>0.26.6</tree-sitter.version>
     <mcp.version>2.0.0</mcp.version>
     <h2.version>2.4.240</h2.version>
-    <neo4j-driver.version>6.2.0</neo4j-driver.version>
+    <sqlite-jdbc.version>3.53.4.0</sqlite-jdbc.version>
     <arangodb-driver.version>7.26.0</arangodb-driver.version>
   </properties>
 
@@ -105,15 +107,26 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <!-- One Jackson version everywhere, including what drivers and the MCP SDK pull in. -->
       <dependency>
-        <groupId>com.fasterxml.jackson.core</groupId>
-        <artifactId>jackson-databind</artifactId>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
         <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
-        <groupId>com.fasterxml.jackson.dataformat</groupId>
-        <artifactId>jackson-dataformat-yaml</artifactId>
-        <version>${jackson.version}</version>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-bom</artifactId>
+        <version>${netty.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <!-- maven-resolver-provider brings 3.6.0, which has a directory traversal in extractFile. -->
+      <dependency>
+        <groupId>org.codehaus.plexus</groupId>
+        <artifactId>plexus-utils</artifactId>
+        <version>${plexus-utils.version}</version>
       </dependency>
       <dependency>
         <groupId>org.testcontainers</groupId>
@@ -141,6 +154,11 @@
             <!-- tree-sitter-ng loads native grammar libraries via System::load; future JDKs
                  block restricted native access unless it is enabled explicitly -->
             <argLine>--enable-native-access=ALL-UNNAMED ${test.jvm.args}</argLine>
+            <!-- Tests never read or write the developer's real ~/.code-graph settings/logs. -->
+            <systemPropertyVariables>
+              <codegraph.home>${project.build.directory}/codegraph-test-home</codegraph.home>
+              <codegraph.dba.autoMaven>false</codegraph.dba.autoMaven>
+            </systemPropertyVariables>
           </configuration>
         </plugin>
       </plugins>

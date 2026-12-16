@@ -60,18 +60,18 @@ class NativeSentinelAuthTest {
         var vault=new DbaTest.MemoryVault();
         try(var profiles=new Profiles(root,vault)) {
             ObjectNode profile=profiles.put(null,input());String id=profile.path("id").asText();
-            String revision=ProjectContexts.profileRevision(profiles.get(id));
+            String revision=Hashes.revision(profiles.get(id));
             assertTrue(profile.path("hasCredential").asBoolean());
             assertEquals("sentinelPassword",profile.path("secretPropertyNames").get(0).asText());
             assertFalse(profile.toString().contains("sentinel-secret"));
-            assertFalse(Profiles.agentProfile(profiles.get(id)).toString().contains("sentinel-secret"));
+            assertFalse(AgentConnectionView.connection(profiles.get(id)).toString().contains("sentinel-secret"));
             assertFalse(Files.readString(root.resolve("profiles.json")).contains("sentinel-secret"));
             assertEquals("[redacted] [redacted]",profiles.redactError(id,"data-secret sentinel-secret"));
             profiles.put(id,Profiles.JSON.createObjectNode().put("color","#334455"));
             assertEquals("sentinel-secret",profiles.credentials(profiles.get(id)).getProperty("sentinelPassword"));
             ObjectNode edit=Profiles.JSON.createObjectNode();edit.putObject("secretProperties").put("sentinelPassword","replacement");
             profiles.put(id,edit);
-            assertNotEquals(revision,ProjectContexts.profileRevision(profiles.get(id)));
+            assertNotEquals(revision,Hashes.revision(profiles.get(id)));
             assertEquals("replacement",profiles.credentials(profiles.get(id)).getProperty("sentinelPassword"));
             assertEquals(1,vault.secrets.size());
             edit.withObject("secretProperties").putNull("sentinelPassword");

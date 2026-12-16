@@ -73,6 +73,9 @@ class StaticAssetsTest {
             var theme = get(client, base + "/dba/workspace-theme.css");
             assertEquals(200, theme.statusCode(), "shared theme must work with DBA disabled");
             assertTrue(theme.body().contains("--accent: #67d9bd"));
+            // The graph page's header and welcome screen are laid out by this shared file, not by /style.css.
+            for (String rule : List.of("#topbar", "#toolbar-actions", ".toolbar-group", "#root-settings", ".root-icon-button", ".welcome-actions", ".workspace-welcome"))
+                assertTrue(theme.body().contains(rule), "shared theme lost the graph page's " + rule + " rule");
 
             HttpResponse<String> app = get(client, base + "/app.js");
             assertEquals(200, app.statusCode());

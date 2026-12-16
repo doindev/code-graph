@@ -47,7 +47,7 @@ public final class JavaAnalyzer extends TreeWalkAnalyzer {
 
     @Override
     protected Set<String> callTypes() {
-        return Set.of("method_invocation", "object_creation_expression");
+        return Set.of("method_invocation", "object_creation_expression", "method_reference", "explicit_constructor_invocation");
     }
 
     @Override
@@ -63,8 +63,28 @@ public final class JavaAnalyzer extends TreeWalkAnalyzer {
 
     @Override
     protected CallSite callOf(TSNode call, Src src) {
+        if (call.getType().equals("method_reference")) {
+            // Foo::bar, this::bar, Foo::new: arity -1 (unknown) — every overload of the name is a candidate
+            String text = src.text(call);
+            int separator = text.lastIndexOf("::");
+            if (separator < 0) {
+                return null;
+            }
+            String receiver = text.substring(0, separator).trim();
+            String name = text.substring(separator + 2).trim().replaceFirst("^<[^>]*>\\s*", "");
+            if (name.equals("new")) {
+                String type = receiver.replaceAll("<.*", "");
+                name = type.substring(type.lastIndexOf('.') + 1);
+            }
+            return name.isEmpty() ? null : new CallSite(name, receiver, -1);
+        }
         TSNode args = call.getChildByFieldName("arguments");
         int arity = args == null || args.isNull() ? 0 : args.getNamedChildCount();
+        if (call.getType().equals("explicit_constructor_invocation")) {
+            // this(...) or super(...): the resolver picks the constructor from the type and the arguments
+            TSNode keyword = call.getChildByFieldName("constructor");
+            return keyword == null || keyword.isNull() ? null : new CallSite(src.text(keyword), null, arity);
+        }
         if (call.getType().equals("object_creation_expression")) {
             TSNode type = call.getChildByFieldName("type");
             if (type == null || type.isNull()) {
@@ -163,6 +183,77 @@ public final class JavaAnalyzer extends TreeWalkAnalyzer {
         for (int i = 0; i < count; i++) {
             collectTypeIdentifiers(node.getNamedChild(i), src, into, kind);
         }
+    }
+
+    /** Supertype clauses: their types are reported by {@link #supertypesOf} as EXTENDS/IMPLEMENTS. */
+    private static final Set<String> SUPERTYPE_CLAUSES = Set.of("superclass", "super_interfaces", "extends_interfaces");
+    /** Packages whose types are never part of the analyzed project. */
+    private static final List<String> EXTERNAL_PACKAGES = List.of("java.", "javax.", "jdk.", "sun.", "com.sun.");
+
+    @Override
+    protected String typeReferenceOf(TSNode node, Src src) {
+        TSNode parent = node.getParent();
+        String parentType = parent == null || parent.isNull() ? "" : parent.getType();
+        return switch (node.getType()) {
+            // a type written in code: declarations, generics, casts, instanceof, new, catch, throws
+            case "type_identifier", "scoped_type_identifier" -> {
+                String name = src.text(node);
+                yield name.equals("var") || parentType.equals("type_parameter") || inSupertypeClause(node) ? null : name;
+            }
+            // a type used as a receiver: Foo.bar(), Foo.CONSTANT, Foo::bar
+            case "identifier" -> {
+                boolean receiver = switch (parentType) {
+                    case "method_invocation", "field_access" -> same(parent.getChildByFieldName("object"), node);
+                    case "method_reference" -> same(parent.getNamedChild(0), node);
+                    default -> false;
+                };
+                String name = src.text(node);
+                yield receiver && typeLike(name) || annotationName(parent, parentType, node) ? name : null;
+            }
+            case "scoped_identifier" -> annotationName(parent, parentType, node) ? src.text(node) : null;
+            default -> null;
+        };
+    }
+
+    @Override
+    protected boolean externalTypeReference(String name, List<String> imports) {
+        String first = name.contains(".") ? name.substring(0, name.indexOf('.')) : name;
+        for (String imported : imports) {
+            if (!imported.startsWith("static ") && (imported.endsWith("." + first) || imported.equals(name))) {
+                return EXTERNAL_PACKAGES.stream().anyMatch(imported::startsWith);
+            }
+        }
+        return EXTERNAL_PACKAGES.stream().anyMatch(name::startsWith);
+    }
+
+    /** True for the raw type of an extends/implements clause (also inside {@code Base<T>}); its arguments are usages. */
+    private static boolean inSupertypeClause(TSNode node) {
+        TSNode parent = node.getParent();
+        if (parent != null && !parent.isNull() && parent.getType().equals("generic_type")) {
+            if (!same(parent.getNamedChild(0), node)) {
+                return false;
+            }
+            parent = parent.getParent();
+        }
+        if (parent != null && !parent.isNull() && parent.getType().equals("type_list")) {
+            parent = parent.getParent();
+        }
+        return parent != null && !parent.isNull() && SUPERTYPE_CLAUSES.contains(parent.getType());
+    }
+
+    private static boolean annotationName(TSNode parent, String parentType, TSNode node) {
+        return (parentType.equals("marker_annotation") || parentType.equals("annotation"))
+                && same(parent.getChildByFieldName("name"), node);
+    }
+
+    /** Type names are capitalized; ALL_CAPS receivers are constants, not types. */
+    private static boolean typeLike(String name) {
+        return !name.isEmpty() && Character.isUpperCase(name.charAt(0)) && !name.equals(name.toUpperCase(java.util.Locale.ROOT));
+    }
+
+    private static boolean same(TSNode a, TSNode b) {
+        return a != null && !a.isNull() && a.getStartByte() == b.getStartByte() && a.getEndByte() == b.getEndByte()
+                && a.getType().equals(b.getType());
     }
 
     @Override

@@ -23,7 +23,7 @@ final class NativeRedisSession implements AutoCloseable {
     private final boolean sentinel;
     private NativeRedisSession(StatefulRedisConnection<byte[],byte[]> single,StatefulRedisClusterConnection<byte[],byte[]> cluster,List<String> nodes,byte[] secret,String database,boolean sentinel){
         this.single=single;this.cluster=cluster;this.nodes=nodes;this.secret=secret;this.database=database;this.sentinel=sentinel;
-        this.topology=CatalogScanner.hash(String.join(",",nodes)+(cluster==null?(sentinel?single.sync().info("server").lines().filter(line->line.startsWith("run_id:")).findFirst().orElseThrow(()->new IllegalArgumentException("Sentinel primary identity unavailable")):""):cluster.getPartitions().stream().map(n->n.getNodeId()+n.getSlots()).sorted().toList()));
+        this.topology=Hashes.hash(String.join(",",nodes)+(cluster==null?(sentinel?single.sync().info("server").lines().filter(line->line.startsWith("run_id:")).findFirst().orElseThrow(()->new IllegalArgumentException("Sentinel primary identity unavailable")):""):cluster.getPartitions().stream().map(n->n.getNodeId()+n.getSlots()).sorted().toList()));
     }
     static NativeRedisSession open(NativeConnections.Lease lease,NativeTarget target,int seconds){
         if(lease.cluster==null){
@@ -54,7 +54,6 @@ final class NativeRedisSession implements AutoCloseable {
         if(primary==null||!primary.is(RedisClusterNode.NodeFlag.UPSTREAM))throw new IllegalArgumentException("Redis transaction primary is unavailable; refresh topology and review again");
         return cluster.getConnection(primary.getUri().getHost(),primary.getUri().getPort(),io.lettuce.core.protocol.ConnectionIntent.WRITE);
     }
-    String serverInfo(){return cluster==null?single.sync().info("server"):cluster.sync().getConnection(nodes.getFirst()).info("server");}
     record Page(List<byte[]> keys,String cursor,boolean complete){}
     Page scan(String cursor,ScanArgs args){
         if(cluster==null){String position=sentinel&&!cursor.equals("0")?decode(cursor)[4]:cursor;if(!position.matches("[0-9]{1,20}"))throw new IllegalArgumentException("Invalid Redis scan cursor");var page=single.sync().scan(ScanCursor.of(position),args);return new Page(page.getKeys(),page.isFinished()?"0":sentinel?encode(0,page.getCursor()):page.getCursor(),page.isFinished());}

@@ -112,13 +112,13 @@ class NativeMongoDocumentTest {
             var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,10),_->true);var ops=new NativeOperations(profiles,jobs)){
             var profile=profiles.put(null,profile("1","replica_set"));
             var input=targetInput(profile);input.set("command",guarded("items",json("{\"_id\":\"a\"}"),json("{\"_id\":\"a\",\"x\":\"new\"}"),UUID64));
-            var review=ops.prepareBrowser("human",input);assertTrue(review.path("transactionNotice").asText().contains("byte-exact"));assertEquals(input.path("command"),review.path("after").path("nativeCommand"));
-            assertThrows(SecurityException.class,()->ops.applyBrowser("other",review.path("id").asText()));
+            var review=NativeReview.prepare(ops,"human",input);assertTrue(review.path("transactionNotice").asText().contains("byte-exact"));assertEquals(input.path("command"),review.path("after").path("nativeCommand"));
+            assertThrows(SecurityException.class,()->NativeReview.apply(ops,"other",review.path("id").asText()));
             var changed=input.deepCopy();((ObjectNode)changed.path("command").path("documentGuard")).put("collectionUuid","AQAAAAAAAAAAAAAAAAAAAA==");
             assertThrows(IllegalArgumentException.class,()->ops.validate(review,changed));
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("name","Changed"));
-            assertThrows(IllegalArgumentException.class,()->ops.applyBrowser("human",review.path("id").asText()));
-            ops.discardBrowser("human",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            assertThrows(IllegalArgumentException.class,()->NativeReview.apply(ops,"human",review.path("id").asText()));
+            NativeReview.discard("human",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
         }
     }
     static ObjectNode profile(String port,String topology){
@@ -139,8 +139,8 @@ class NativeMongoDocumentTest {
                 var db=lease.mongo.getDatabase("documents");db.createCollection("creates");var collection=db.getCollection("creates",BsonDocument.class);
                 var metadata=MongoCollectionMetadata.load(lease,selected,jobs.new Job("human",selected.connectionId()));String uuid=Base64.getEncoder().encodeToString(metadata.getDocument("info").getBinary("uuid").getData());
                 var document=BsonDocument.parse("{_id:{$numberLong:'9007199254740993'},name:'created',decimal:{$numberDecimal:'1.2300'},empty:null}");
-                var command=creation("creates",canonical(document),uuid);input.set("command",command);var review=ops.prepareBrowser("human",input);assertEquals(0,collection.countDocuments());
-                var created=ConnectionSetupTest.await(jobs,"human",ops.applyBrowser("human",review.path("id").asText()));assertEquals("complete",created.path("state").asText(),created.toPrettyString());assertEquals("insert",created.path("result").path("entries").get(0).path("operation").asText());assertTrue(NativeMongoDocuments.same(document,collection.find().first()));jobs.remove("human",created.path("id").asText());
+                var command=creation("creates",canonical(document),uuid);input.set("command",command);var review=NativeReview.prepare(ops,"human",input);assertEquals(0,collection.countDocuments());
+                var created=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(ops,"human",review.path("id").asText()));assertEquals("complete",created.path("state").asText(),created.toPrettyString());assertEquals("insert",created.path("result").path("entries").get(0).path("operation").asText());assertTrue(NativeMongoDocuments.same(document,collection.find().first()));jobs.remove("human",created.path("id").asText());
                 var duplicate=jobs.new Job("human",selected.connectionId());assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(lease,selected,command,duplicate,()->{}));assertEquals("rollback_acknowledged",duplicate.outcome);assertEquals(1,collection.countDocuments());
                 var competitor=BsonDocument.parse("{_id:'competing',name:'external'}");var requested=BsonDocument.parse("{_id:'competing',name:'requested'}");
                 var race=creation("creates",canonical(requested),uuid);var checks=new AtomicInteger();var raced=jobs.new Job("human",selected.connectionId());
@@ -170,8 +170,8 @@ class NativeMongoDocumentTest {
                 String uuid=Base64.getEncoder().encodeToString(metadata.getDocument("info").getBinary("uuid").getData());
                 var replacement=original.clone().append("name",new BsonString("saved"));var command=guarded("items",canonical(original),canonical(replacement),uuid);
                 if(topology.equals("sharded")){assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(lease,selected,command,jobs.new Job("human",selected.connectionId()),()->fail("Unsupported guard cannot dispatch")));return;}
-                input.set("command",command);var review=ops.prepareBrowser("human",input);
-                var complete=ConnectionSetupTest.await(jobs,"human",ops.applyBrowser("human",review.path("id").asText()));
+                input.set("command",command);var review=NativeReview.prepare(ops,"human",input);
+                var complete=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(ops,"human",review.path("id").asText()));
                 assertEquals("complete",complete.path("state").asText(),complete.toPrettyString());assertTrue(complete.path("result").path("documentGuard").asBoolean());assertEquals("commit_acknowledged",complete.path("result").path("outcome").asText());
                 assertTrue(NativeMongoDocuments.same(replacement,collection.find().first()));jobs.remove("human",complete.path("id").asText());
                 var stale=jobs.new Job("human",selected.connectionId());assertTrue(assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(lease,selected,command,stale,()->{})).getMessage().contains("Document conflict"));assertEquals("rollback_acknowledged",stale.outcome);
@@ -203,9 +203,9 @@ class NativeMongoDocumentTest {
                 assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(lease,selected,remove,concurrentDelete,()->{if(deleteChecks.incrementAndGet()==2)collection.updateOne(new BsonDocument("_id",deleteOriginal.get("_id")),new BsonDocument("$set",new BsonDocument("concurrent",BsonBoolean.TRUE)));}));
                 assertEquals("rollback_acknowledged",concurrentDelete.outcome);assertEquals(1,collection.countDocuments());
                 var finalDelete=deletion("items",canonical(collection.find().first()),uuid);
-                input.set("command",finalDelete);var deleteReview=ops.prepareBrowser("human",input);
+                input.set("command",finalDelete);var deleteReview=NativeReview.prepare(ops,"human",input);
                 assertTrue(deleteReview.path("destructive").asBoolean(),deleteReview.toPrettyString());
-                var deleted=ConnectionSetupTest.await(jobs,"human",ops.applyBrowser("human",deleteReview.path("id").asText()));
+                var deleted=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(ops,"human",deleteReview.path("id").asText()));
                 assertEquals("complete",deleted.path("state").asText(),deleted.toPrettyString());assertEquals("delete",deleted.path("result").path("entries").get(0).path("operation").asText());assertEquals(0,collection.countDocuments());jobs.remove("human",deleted.path("id").asText());
                 var missing=jobs.new Job("human",selected.connectionId());assertThrows(IllegalArgumentException.class,()->NativeMutations.execute(lease,selected,finalDelete,missing,()->{}));assertEquals("rollback_acknowledged",missing.outcome);
                 collection.insertOne(deleteOriginal);commits.set(0);

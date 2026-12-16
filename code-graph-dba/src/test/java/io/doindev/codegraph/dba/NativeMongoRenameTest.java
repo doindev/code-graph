@@ -49,19 +49,19 @@ class NativeMongoRenameTest {
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Mongo").put("templateId","mongodb-native").put("url","mongodb://127.0.0.1:1").put("readOnly",false));
             var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","Mongo").put("database","app").put("collection","items");
             input.set("command",command("app.items","app.next"));
-            var review=operations.prepareBrowser("human",input);String id=review.path("id").asText();
+            var review=NativeReview.prepare(operations,"human",input);String id=review.path("id").asText();
             assertTrue(review.path("destructive").asBoolean());assertFalse(review.path("eligiblePersistentRead").asBoolean());
             assertEquals("app.items",review.path("affectedNamespaces").get(0).asText());assertEquals("app.next",review.path("affectedNamespaces").get(1).asText());
             assertTrue(review.path("transactionNotice").asText().contains("cursors"));
             assertEquals(0,operations.telemetry().path("clients").asInt(),"Preparing review must not connect or rename");
-            assertThrows(SecurityException.class,()->operations.applyBrowser("other",id));
+            assertThrows(SecurityException.class,()->NativeReview.apply(operations,"other",id));
             var changed=input.deepCopy();changed.withObject("command").put("to","app.different");
             assertThrows(IllegalArgumentException.class,()->operations.validate(review,changed));
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("name","Mongo").put("readOnly",true));
-            assertThrows(IllegalArgumentException.class,()->operations.applyBrowser("human",id));
-            assertThrows(IllegalArgumentException.class,()->operations.prepareBrowser("human",input));
-            operations.discardBrowser("human",id);assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
-            assertThrows(SecurityException.class,()->operations.applyBrowser("human",id));
+            assertThrows(IllegalArgumentException.class,()->NativeReview.apply(operations,"human",id));
+            assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(operations,"human",input));
+            NativeReview.discard("human",id);assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            assertThrows(SecurityException.class,()->NativeReview.apply(operations,"human",id));
         }
     }
 
@@ -88,13 +88,13 @@ class NativeMongoRenameTest {
                         collection.createIndex(new org.bson.Document("value",1));
                         var before=db.listCollections().filter(new org.bson.Document("name",source)).first();
                         var input=profileTarget(profile,database,source);input.set("command",command(database+"."+source,database+"."+destination));
-                        var review=operations.prepareBrowser("human",input);String reviewId=review.path("id").asText();
+                        var review=NativeReview.prepare(operations,"human",input);String reviewId=review.path("id").asText();
                         assertEquals(1,collection.countDocuments(),"Review must not perform the rename");
-                        assertThrows(SecurityException.class,()->operations.applyBrowser("stranger",reviewId));
-                        var done=ConnectionSetupTest.await(jobs,"human",operations.applyBrowser("human",reviewId));
+                        assertThrows(SecurityException.class,()->NativeReview.apply(operations,"stranger",reviewId));
+                        var done=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(operations,"human",reviewId));
                         assertEquals("complete",done.path("state").asText(),done.toPrettyString());
                         assertEquals(destination,done.path("result").path("renamed").path("to").asText());
-                        assertThrows(SecurityException.class,()->operations.applyBrowser("human",reviewId));
+                        assertThrows(SecurityException.class,()->NativeReview.apply(operations,"human",reviewId));
                         jobs.remove("human",done.path("id").asText());
                         assertEquals(0,collection.countDocuments());assertEquals(9007199254740993L,db.getCollection(destination).find().first().getLong("value"));
                         var after=db.listCollections().filter(new org.bson.Document("name",destination)).first();
@@ -104,7 +104,7 @@ class NativeMongoRenameTest {
                     }
                     db.getCollection("taken").insertOne(new org.bson.Document("_id","destination-must-survive"));
                     var input=profileTarget(profile,database,"items.renamed");input.set("command",command(database+".items.renamed",database+".taken"));
-                    var failed=ConnectionSetupTest.await(jobs,"human",operations.applyBrowser("human",operations.prepareBrowser("human",input).path("id").asText()));
+                    var failed=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(operations,"human",NativeReview.prepare(operations,"human",input).path("id").asText()));
                     assertEquals("failed",failed.path("state").asText(),failed.toPrettyString());
                     assertEquals(1,db.getCollection("items.renamed").countDocuments());assertEquals("destination-must-survive",db.getCollection("taken").find().first().getString("_id"));
                     jobs.remove("human",failed.path("id").asText());
@@ -112,7 +112,7 @@ class NativeMongoRenameTest {
                     db.runCommand(new org.bson.Document("create","series").append("timeseries",new org.bson.Document("timeField","at")));
                     for(String source:List.of("view","series","missing")){
                         var unsupported=profileTarget(profile,database,source);unsupported.set("command",command(database+"."+source,database+".must_not_exist"));
-                        var result=ConnectionSetupTest.await(jobs,"human",operations.applyBrowser("human",operations.prepareBrowser("human",unsupported).path("id").asText()));
+                        var result=ConnectionSetupTest.await(jobs,"human",NativeReview.apply(operations,"human",NativeReview.prepare(operations,"human",unsupported).path("id").asText()));
                         assertEquals("failed",result.path("state").asText(),result.toPrettyString());
                         assertEquals("not_started",result.path("outcome").asText());jobs.remove("human",result.path("id").asText());
                     }
@@ -133,10 +133,9 @@ class NativeMongoRenameTest {
             Path state=root.resolve(automatic?"automatic":"reviewed");var authorization=new AgentAuthorization(automatic,state);var agents=new AgentAccess(state,authorization);
             var sessions=new McpSessions(System::currentTimeMillis);authorization.sessions(sessions);
             try(var profiles=new Profiles(state,new DbaTest.MemoryVault());var jdbc=new Connections(profiles);
-                var contexts=new ProjectContexts(profiles,jdbc,agents,System::currentTimeMillis,false);
                 var jobs=new QueryJobs(jdbc,new DbaConfig(state,256L<<20,2,100,100,10),owner->true);
-                var operations=new NativeOperations(profiles,jobs,contexts);var clients=new NativeConnections(profiles);
-                var requests=new AgentRequests(profiles,jdbc,new ConnectionSetup(profiles,jobs),contexts,agents,jobs)){
+                var operations=new NativeOperations(profiles,jobs);var clients=new NativeConnections(profiles);
+                var requests=new AgentRequests(profiles,new ConnectionSetup(profiles,jobs),agents,jobs)){
                 requests.nativeOperations(operations);requests.sessions(sessions);String principal=agents.trustedLocal(),session=UUID.randomUUID().toString();
                 sessions.register(session,principal,System.currentTimeMillis()+300000);
                 var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","Mongo").put("templateId","mongodb-native").put("url","mongodb://127.0.0.1:"+port).put("readOnly",false));

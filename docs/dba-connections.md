@@ -6,7 +6,10 @@ authentication. MCP agent authentication remains required; grants now also bind 
 
 ## Workflow
 
-1. Add a connection and choose from the [41 named JDBC templates](dba-grid-and-drivers.md),
+0. Register the repository first (**Repositories → Add repository**), then use its **Add connection**.
+   Every connection needs a repository and an environment (DEV, TEST, STAGE or PROD); default
+   schema and notes are optional and notes are shown to agents. See [DBA](dba.md).
+1. Add a connection and choose from the 41 named JDBC templates,
    or Custom (always last). Search and arrow-key navigation
    work in the locally bundled icon grid. Custom starts with connection values blank.
 2. Named templates check release metadata through the configured downloader (embedded Central
@@ -299,19 +302,15 @@ Run the unit/HTTP/key tests with `mvn -pl code-graph-dba -am test`. Explicit dow
 
 ```powershell
 mvn -pl code-graph-dba -am test "-Ddba.driver.integration=true" "-Dtest=DriverInstallationTest" "-Dsurefire.failIfNoSpecifiedTests=false"
-powershell -NoProfile -File code-graph-dba/test-database-matrix.ps1
-powershell -NoProfile -File code-graph-dba/test-browser.ps1 -NodeModules "PATH\TO\node_modules"
+powershell -NoProfile -File code-graph-dba/test-postgres.ps1
+powershell -NoProfile -File code-graph-dba/test-reusable-vendors.ps1
 ```
 
-The matrix provisions PostgreSQL, MariaDB and MySQL sequentially with random loopback ports,
-1 GiB container limits and tmpfs storage. It removes its ownership-labelled containers and
-newly introduced images when unused, preserving pre-existing images/containers.
-An explicit `-Databases oracle` run also supports Oracle Free (3 GiB limit, disposable
-container storage). See [catalog tree navigation](dba-catalog-tree.md) for the implemented
-per-vendor branches, lazy loading, Refresh behavior and metadata API.
+These provision ownership-labelled containers on random loopback ports, remove them when
+done, and remove newly introduced images when unused, preserving pre-existing images/containers.
 
 Actual macOS/Linux/Windows desktop picker validation, locked-vault scenarios, real Snowflake
 authentication, all vendor live-database tests, proxy/TLS interoperability, corrupt/offline
 Maven simulations, expanded UI accessibility and mixed graph/DBA load remain distinct release
 gates. Docker cannot certify Snowflake authentication or macOS Keychain. No paid resources or
-account key changes are provisioned automatically. See [validation evidence](dba-validation.md).
+account key changes are provisioned automatically.

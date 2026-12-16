@@ -87,22 +87,22 @@ class NativeRedisListTest {
             var jobs=new QueryJobs(jdbc,new DbaConfig(root,128L<<20,2,100,100,10),_->true);var ops=new NativeOperations(profiles,jobs)){
             var profile=profiles.put(null,Profiles.JSON.createObjectNode().put("name","List").put("templateId","redis-native").put("url","redis://localhost:1").put("readOnly",false));
             var input=Profiles.JSON.createObjectNode().put("connectionId",profile.path("id").asText()).put("connectionName","List").put("database","0");
-            input.set("command",edit("key","old","new"));var review=ops.prepareBrowser("owner",input);
+            input.set("command",edit("key","old","new"));var review=NativeReview.prepare(ops,"owner",input);
             assertEquals(input.path("command"),review.path("after").path("nativeCommand"));
             assertFalse(review.path("eligiblePersistentRead").asBoolean());
             assertTrue(review.path("transactionNotice").asText().contains("not stable identities"));
-            assertThrows(SecurityException.class,()->ops.applyBrowser("other",review.path("id").asText()));
-            input.put("expectedTargetRevision","stale");assertThrows(IllegalArgumentException.class,()->ops.prepareBrowser("owner",input));input.remove("expectedTargetRevision");
+            assertThrows(SecurityException.class,()->NativeReview.apply(ops,"other",review.path("id").asText()));
+            input.put("expectedTargetRevision","stale");assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(ops,"owner",input));input.remove("expectedTargetRevision");
             input.set("command",edit("key","changed","new"));assertThrows(IllegalArgumentException.class,()->ops.validate(review,input));
-            ops.discardBrowser("owner",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
-            input.set("command",trim("key",0,1,Profiles.JSON.getNodeFactory().textNode("old"),true));var deletion=ops.prepareBrowser("owner",input);
+            NativeReview.discard("owner",review.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            input.set("command",trim("key",0,1,Profiles.JSON.getNodeFactory().textNode("old"),true));var deletion=NativeReview.prepare(ops,"owner",input);
             assertTrue(deletion.path("destructive").asBoolean());assertFalse(deletion.path("eligiblePersistentRead").asBoolean());
             assertEquals(input.path("command"),deletion.path("after").path("nativeCommand"));
-            assertThrows(SecurityException.class,()->ops.applyBrowser("other",deletion.path("id").asText()));
+            assertThrows(SecurityException.class,()->NativeReview.apply(ops,"other",deletion.path("id").asText()));
             var tampered=input.deepCopy();tampered.withObject("/command").withArray("watch").get(0).withObject("").put("expected","changed");assertThrows(IllegalArgumentException.class,()->ops.validate(deletion,tampered));
-            ops.discardBrowser("owner",deletion.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
+            NativeReview.discard("owner",deletion.path("id").asText());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
             profiles.put(profile.path("id").asText(),Profiles.JSON.createObjectNode().put("readOnly",true));
-            assertThrows(IllegalArgumentException.class,()->ops.prepareBrowser("owner",input));
+            assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(ops,"owner",input));
         }
     }
     @Test @Timeout(120) void ownedListFixturePreservesNeighboursTtlAndRejectsConflicts()throws Exception{

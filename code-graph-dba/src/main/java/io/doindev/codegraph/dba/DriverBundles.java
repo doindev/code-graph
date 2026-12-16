@@ -59,9 +59,14 @@ final class DriverBundles {
         ObjectNode result=Profiles.JSON.createObjectNode().put("groupId",group).put("artifactId",artifact).put("classifier",classifier);ArrayNode installed=result.putArray("installed");
         try(var paths=Files.list(root)){for(Path p:paths.filter(Files::isDirectory).toList()){Path manifest=p.resolve("manifest.json");if(Files.isRegularFile(manifest)&&Files.size(manifest)<65_536){JsonNode n=Profiles.JSON.readTree(manifest.toFile());if(group.equals(n.path("groupId").asText())&&artifact.equals(n.path("artifactId").asText())&&classifier.equals(n.path("classifier").asText()))try{verify(n);installed.add(n);}catch(Exception ignored){}}}}
         result.put("downloadMode",config.mode()).put("insecureTls",config.insecureTls());
+        Exception lookupFailure=null;
         try{
-            List<String> versions;
-            if(config.mode().equals("maven")){
+            List<String> versions;List<String> looked=null;
+            // Prefer a direct metadata lookup (public repository or settings.xml mirror, proxy and TLS aware).
+            try{var lookup=MavenRepositoryVersions.fetch(group,artifact,config);looked=lookup.versions();result.put("versionSource",lookup.repository());}
+            catch(Exception direct){if(cancelled.getAsBoolean())throw new java.util.concurrent.CancellationException();lookupFailure=direct;}
+            if(looked!=null)versions=looked;
+            else if(config.mode().equals("maven")){
                 Properties request=request("status",group,artifact,"",classifier);
                 Properties reply=ExternalMaven.run(root,config,request,cancelled,p->{});
                 int count=Integer.parseInt(reply.getProperty("count"));if(count<0||count>10000)throw new IOException("Invalid Maven version count");
@@ -77,8 +82,10 @@ final class DriverBundles {
             result.put("latestVersion",latest).put("latestAvailable",true);
         }catch(Exception e){
             if(cancelled.getAsBoolean()||e instanceof java.util.concurrent.CancellationException)throw new java.util.concurrent.CancellationException();
-            result.put("latestAvailable",false).put("message","Latest version unavailable. Review failure details, retry, download an explicit pinned version, use a verified cached bundle, or browse to a local driver.");
-            result.set("diagnostic",diagnostic("status",config,e));
+            result.put("latestAvailable",false).put("message","Latest version unavailable. Review failure details, fix Maven settings.xml if needed and retry, open the driver on Maven Central, download an explicit pinned version, or browse to a downloaded driver JAR.");
+            ObjectNode described=diagnostic("status",config,e);described.put("centralUrl",centralUrl(group,artifact,null));
+            if(lookupFailure!=null)described.put("directLookup",DriverDiagnostics.redact("Direct repository lookup also failed: "+lookupFailure.getClass().getSimpleName()+": "+lookupFailure.getMessage(),List.of()));
+            result.set("diagnostic",described);
         }return result;
     }
     synchronized ObjectNode install(JsonNode input,BooleanSupplier cancelled,Consumer<String> progress)throws Exception {
@@ -86,7 +93,9 @@ final class DriverBundles {
         try{return install(input,cancelled,progress,config);}
         catch(Exception e){
             if(cancelled.getAsBoolean()||e instanceof java.util.concurrent.CancellationException)throw new java.util.concurrent.CancellationException();
-            throw e instanceof DriverDiagnostics.Failure failure?failure:new DriverDiagnostics.Failure(diagnostic("install",config,e));
+            ObjectNode described=e instanceof DriverDiagnostics.Failure failure?failure.diagnostic.deepCopy():diagnostic("install",config,e);
+            described.put("centralUrl",centralUrl(input.path("groupId").asText(""),input.path("artifactId").asText(""),input.path("version").asText(null)));
+            throw new DriverDiagnostics.Failure(described);
         }
     }
     private ObjectNode install(JsonNode input,BooleanSupplier cancelled,Consumer<String> progress,DriverDownloadConfig config)throws Exception {
@@ -129,6 +138,11 @@ final class DriverBundles {
     Path root(){return root;}
     private static Properties request(String operation,String group,String artifact,String version,String classifier){
         Properties p=new Properties();p.setProperty("operation",operation);p.setProperty("groupId",group);p.setProperty("artifactId",artifact);p.setProperty("version",version);p.setProperty("classifier",classifier);return p;
+    }
+    /** Public page for manual download; coordinates are validated Maven identifiers. */
+    static String centralUrl(String group,String artifact,String version){
+        if(!group.matches("[A-Za-z0-9_.-]{1,180}")||!artifact.matches("[A-Za-z0-9_.-]{1,180}"))return "https://central.sonatype.com/";
+        return "https://central.sonatype.com/artifact/"+group+"/"+artifact+(version!=null&&version.matches("[A-Za-z0-9_.-]{1,180}")?"/"+version:"");
     }
     private static ObjectNode diagnostic(String operation,DriverDownloadConfig config,Exception error){
         return error instanceof DriverDiagnostics.Failure failure?failure.diagnostic:DriverDiagnostics.describe(operation,config.mode(),error,"",List.of(),null);

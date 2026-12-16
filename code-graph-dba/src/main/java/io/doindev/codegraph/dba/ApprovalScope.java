@@ -8,13 +8,10 @@ import java.util.*;
 /** Exact authorization boundary, deliberately not an environment-wide grant. */
 final class ApprovalScope {
     private ApprovalScope() {}
-    static ObjectNode resolve(JsonNode profile, JsonNode binding, JsonNode input) {
-        boolean bound = binding.has("id");
-        if (bound && (input.has("database") || input.has("schema")))
-            throw new IllegalArgumentException("Database/schema cannot override a project binding");
+    static ObjectNode resolve(JsonNode profile, JsonNode input) {
         String vendor = profile.path("templateId").asText();
-        String database = bound ? binding.path("database").asText() : input.path("database").asText("");
-        String schema = bound ? binding.path("schema").asText() : input.path("schema").asText("");
+        String database = input.path("database").asText("");
+        String schema = input.path("schema").asText("");
         if (database.isBlank()) database = defaultDatabase(profile, vendor);
         if (schema.isBlank()) schema = switch (vendor) {
             case "mysql", "mariadb" -> database;
@@ -29,17 +26,11 @@ final class ApprovalScope {
             throw new IllegalArgumentException("MySQL/MariaDB schema must equal the selected database");
         ObjectNode scope = Profiles.JSON.createObjectNode().put("connectionId", profile.path("id").asText())
                 .put("database", database).put("schema", schema).put("vendor", vendor)
-                .put("profileRevision", ProjectContexts.profileRevision(profile));
-        if (bound) {
-            for (String key : List.of("projectId", "environment", "role")) scope.put(key, binding.path(key).asText());
-            scope.put("bindingId", binding.path("id").asText());
-            // Includes enabled/scanning revisions as well: changes never silently revive an old grant.
-            scope.put("bindingRevision", CatalogScanner.hash(binding.toString()));
-        }
+                .put("profileRevision", Hashes.revision(profile));
         return scope;
     }
     static ObjectNode display(JsonNode scope) {
-        ObjectNode out = scope.deepCopy(); out.remove(List.of("profileRevision", "bindingRevision")); return out;
+        ObjectNode out = scope.deepCopy(); out.remove("profileRevision"); return out;
     }
     private static String defaultDatabase(JsonNode profile, String vendor) {
         String url = profile.path("url").asText();

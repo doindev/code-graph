@@ -56,18 +56,18 @@ final class ExplainPlans {
     }
     static ObjectNode collect(QueryJobs.Job job,Connection c,String sql,JsonNode values)throws Exception {return collect(job,c,sql,values,c.getClass().getClassLoader());}
     static ObjectNode collect(QueryJobs.Job job,Connection c,String sql,JsonNode values,ClassLoader loader)throws Exception {
-        ObjectNode capability=capability(c);if(!capability.path("supported").asBoolean())throw VisualQuery.invalid(capability.path("status").asText()+": "+capability.path("reason").asText());
+        ObjectNode capability=capability(c);if(!capability.path("supported").asBoolean())throw new IllegalArgumentException(capability.path("status").asText()+": "+capability.path("reason").asText());
         String id=capability.path("engine").asText();Adapter adapter=REGISTRY.get(id);ObjectNode raw;
         job.progress="Collecting estimated plan (query rows are not executed)";
         try {
             raw=switch(adapter.protocol) {
-                case "native" -> id.equals("hsqldb")&&!values.isEmpty()?query(job,c,adapter.command+literalParameters(sql,values),none()):query(job,c,adapter.command+sql,values);
+                case "native" -> id.equals("hsqldb")&&!values.isEmpty()?query(job,c,adapter.command+SelectSql.withLiterals(sql,values),none()):query(job,c,adapter.command+sql,values);
                 case "showplan" -> showplan(job,c,sql,values);
                 case "oracle","hana","db2","db2-zos" -> planTable(job,c,adapter.protocol,sql,values);
                 case "firebird" -> firebird(job,c,sql,values,loader);
                 case "altibase" -> altibase(job,c,sql,values,loader);
                 case "opensearch-http" -> OpenSearchExplain.collect(job,c,sql,values,loader);
-                default -> throw VisualQuery.invalid("missing_driver_facility: "+adapter.reason);
+                default -> throw new IllegalArgumentException("missing_driver_facility: "+adapter.reason);
             };
         }catch(SQLException e){String state=Objects.toString(e.getSQLState(),"");String category=state.equals("42501")||state.equals("42000")&&Set.of(229,262,297).contains(e.getErrorCode())||e.getErrorCode()==1031?"missing_privileges":Set.of("42P01","42704","42S02").contains(state)||Set.of(942,208).contains(e.getErrorCode())?"missing_server_prerequisites":e instanceof SQLFeatureNotSupportedException?"missing_driver_facility":"plan_collection_failed";throw new IllegalArgumentException(category+": "+(category.equals("missing_privileges")?"Grant estimated-plan and referenced-object access, then retry.":category.equals("missing_server_prerequisites")?adapter.reason:"The database rejected estimated planning. Check query validity, server version, driver facilities and privileges.")+" (SQLSTATE "+state+", code "+e.getErrorCode()+")",e);}
         ObjectNode out=normalize(id,sql,raw);out.set("capability",capability);if(id.equals("hsqldb")&&!values.isEmpty())out.withArray("observations").add("The engine plans supplied literal values because its EXPLAIN statement does not accept JDBC parameter bindings.");
@@ -75,8 +75,6 @@ final class ExplainPlans {
         ArrayNode columns=out.putArray("columns");for(JsonNode name:raw.path("columns"))columns.addObject().put("id","c"+columns.size()).put("label",name.asText()).put("type","PLAN").put("jdbcType",Types.VARCHAR);
         out.set("rows",raw.path("rows"));out.put("rowCount",raw.path("rows").size()).put("analysis","Estimated plan only. No query rows were executed.");return out;
     }
-    static String literalParameters(String sql,JsonNode values){ObjectNode input=Profiles.JSON.createObjectNode().put("sql",sql).put("action","refresh");input.set("parameters",values);return GridSql.prepare(input).path("displaySql").asText();}
-    static void bind(PreparedStatement st,JsonNode values)throws SQLException{GridPaging.bind(st,values);}
     static ObjectNode query(QueryJobs.Job job,Connection c,String sql,JsonNode values)throws Exception {
         if(job.cancelled)throw new java.util.concurrent.CancellationException();
         try(PreparedStatement st=c.prepareStatement(sql)){job.statement=st;st.setQueryTimeout(job.remainingSeconds());bind(st,values);try(ResultSet rs=st.executeQuery()){return raw(rs,job.byteLimit/3,Math.min(4096,job.rowLimit));}}finally{job.statement=null;}
@@ -96,7 +94,7 @@ final class ExplainPlans {
             if(kind.equals("db2")){command(job,c,"EXPLAIN PLAN SELECTION SET QUERYTAG = '"+tag+"' FOR "+sql,values);return query(job,c,"SELECT o.* FROM EXPLAIN_OPERATOR o JOIN EXPLAIN_STATEMENT s ON o.EXPLAIN_REQUESTER=s.EXPLAIN_REQUESTER AND o.EXPLAIN_TIME=s.EXPLAIN_TIME AND o.SOURCE_NAME=s.SOURCE_NAME AND o.SOURCE_SCHEMA=s.SOURCE_SCHEMA AND o.SOURCE_VERSION=s.SOURCE_VERSION AND o.EXPLAIN_LEVEL=s.EXPLAIN_LEVEL AND o.STMTNO=s.STMTNO AND o.SECTNO=s.SECTNO WHERE s.QUERYTAG = ? ORDER BY o.OPERATOR_ID",none().add(tag));}
             int number=Math.floorMod(UUID.fromString(job.id).hashCode(),Integer.MAX_VALUE-1)+1;
             // Collision check avoids selecting somebody else's existing plan. Rollback removes only this transaction's rows.
-            if(!query(job,c,"SELECT QUERYNO FROM PLAN_TABLE WHERE QUERYNO = ?",none().add(number)).path("rows").isEmpty())throw VisualQuery.invalid("Plan identifier collision; retry Explain");
+            if(!query(job,c,"SELECT QUERYNO FROM PLAN_TABLE WHERE QUERYNO = ?",none().add(number)).path("rows").isEmpty())throw new IllegalArgumentException("Plan identifier collision; retry Explain");
             command(job,c,"EXPLAIN PLAN SET QUERYNO = "+number+" FOR "+sql,values);return query(job,c,"SELECT * FROM PLAN_TABLE WHERE QUERYNO = ? ORDER BY QBLOCKNO, PLANNO",none().add(number));
         }finally{try{c.rollback(point);}catch(Exception e){c.abort(Runnable::run);throw e;}}
     }
@@ -104,11 +102,11 @@ final class ExplainPlans {
     static ObjectNode firebird(QueryJobs.Job job,Connection c,String sql,JsonNode values,ClassLoader loader)throws Exception {
         try(PreparedStatement st=c.prepareStatement(sql)){job.statement=st;st.setQueryTimeout(job.remainingSeconds());bind(st,values);
             try {Object nativeStatement=unwrap(st,"org.firebirdsql.jdbc.FirebirdStatement",loader);String method=c.getMetaData().getDatabaseMajorVersion()>=3?"getExplainedExecutionPlan":"getExecutionPlan";return textRaw(Objects.toString(nativeStatement.getClass().getMethod(method).invoke(nativeStatement),""),job.byteLimit/3);}
-            catch(ReflectiveOperationException e){throw VisualQuery.invalid("missing_driver_facility: Install a Jaybird driver exposing statement execution plans");}
+            catch(ReflectiveOperationException e){throw new IllegalArgumentException("missing_driver_facility: Install a Jaybird driver exposing statement execution plans");}
         }finally{job.statement=null;}
     }
     static ObjectNode altibase(QueryJobs.Job job,Connection c,String sql,JsonNode values,ClassLoader loader)throws Exception{
-        Object nativeConnection;try{nativeConnection=unwrap(c,"Altibase.jdbc.driver.AltibaseConnection",loader);}catch(ReflectiveOperationException e){throw VisualQuery.invalid("missing_driver_facility: Altibase native plan facilities are unavailable");}
+        Object nativeConnection;try{nativeConnection=unwrap(c,"Altibase.jdbc.driver.AltibaseConnection",loader);}catch(ReflectiveOperationException e){throw new IllegalArgumentException("missing_driver_facility: Altibase native plan facilities are unavailable");}
         java.lang.reflect.Method mode=nativeConnection.getClass().getMethod("setExplainPlan",byte.class);byte only=nativeConnection.getClass().getField("EXPLAIN_PLAN_ONLY").getByte(null);byte off=nativeConnection.getClass().getField("EXPLAIN_PLAN_OFF").getByte(null);
         mode.invoke(nativeConnection,only);
         try(PreparedStatement st=c.prepareStatement(sql)){job.statement=st;bind(st,values);st.setQueryTimeout(job.remainingSeconds());Object nativeStatement=unwrap(st,"Altibase.jdbc.driver.AltibaseStatement",loader);return textRaw(Objects.toString(nativeStatement.getClass().getMethod("getExplainPlan").invoke(nativeStatement),""),job.byteLimit/3);}
@@ -116,7 +114,7 @@ final class ExplainPlans {
     }
     static Reader textReader(ResultSet rs,int column,int limit)throws SQLException{try{return rs.getCharacterStream(column);}catch(SQLFeatureNotSupportedException unsupported){String value=rs.getString(column);return value==null?null:new StringReader(value.length()>limit+1?value.substring(0,limit+1):value);}}
     static ObjectNode raw(ResultSet rs,int maxBytes,int maxRows)throws Exception{
-        ObjectNode out=Profiles.JSON.createObjectNode();ArrayNode cols=out.putArray("columns"),rows=out.putArray("rows");ResultSetMetaData meta=rs.getMetaData();int count=meta.getColumnCount();if(count>256)throw VisualQuery.invalid("Plan exceeds 256 columns");for(int i=1;i<=count;i++)cols.add(meta.getColumnLabel(i));int remaining=maxBytes/4;boolean cut=false;
+        ObjectNode out=Profiles.JSON.createObjectNode();ArrayNode cols=out.putArray("columns"),rows=out.putArray("rows");ResultSetMetaData meta=rs.getMetaData();int count=meta.getColumnCount();if(count>256)throw new IllegalArgumentException("Plan exceeds 256 columns");for(int i=1;i<=count;i++)cols.add(meta.getColumnLabel(i));int remaining=maxBytes/4;boolean cut=false;
         while(rs.next()){if(rows.size()>=maxRows||remaining<=0){cut=true;break;}ArrayNode row=rows.addArray();for(int i=1;i<=count;i++){if(remaining<=0){row.add("[truncated]");cut=true;continue;}try(Reader r=Set.of(Types.INTEGER,Types.BIGINT,Types.SMALLINT,Types.TINYINT,Types.NUMERIC,Types.DECIMAL,Types.DOUBLE,Types.FLOAT,Types.REAL,Types.BOOLEAN,Types.BIT).contains(meta.getColumnType(i))?new StringReader(Objects.toString(rs.getString(i),"NULL")):textReader(rs,i,remaining)){if(r==null){row.addNull();continue;}char[] b=new char[remaining+1];int used=0,n;while(used<b.length&&(n=r.read(b,used,b.length-used))>0)used+=n;if(used>remaining){used=remaining;cut=true;}row.add(new String(b,0,used));remaining-=used;}}}
         return out.put("truncated",cut);
     }
@@ -128,6 +126,8 @@ final class ExplainPlans {
         }
         if(out.path("truncated").asBoolean())observations.add("Plan output was truncated at the result allowance. The raw output is incomplete.");return out;
     }
-    static void walkJson(JsonNode value,ArrayNode into,int depth,int[] count,String name){if(depth>64||++count[0]>4096)throw VisualQuery.invalid("Plan structure exceeds interpretation limits");if(value.isArray()){for(JsonNode n:value)walkJson(n,into,depth+1,count,name);return;}if(!value.isObject())return;ObjectNode props=Profiles.JSON.createObjectNode();value.fields().forEachRemaining(e->{if(e.getValue().isValueNode())props.set(e.getKey(),e.getValue());});String title=value.path("Node Type").asText(value.path("operatorType").asText(value.path("name").asText(value.path("operation").asText(name))));ArrayNode children=into;if(!props.isEmpty()){ObjectNode node=into.addObject().put("operator",title.isBlank()?"Plan properties":title);node.set("properties",props);children=node.putArray("children");}final ArrayNode target=children;value.fields().forEachRemaining(e->{if(e.getValue().isContainerNode())walkJson(e.getValue(),target,depth+1,count,e.getKey());});}
-    static void walkXml(Element value,ArrayNode into,int depth,int[] count){if(depth>64||++count[0]>4096)throw VisualQuery.invalid("Plan structure exceeds interpretation limits");ObjectNode node=into.addObject().put("operator",value.hasAttribute("PhysicalOp")?value.getAttribute("PhysicalOp"):value.getTagName());ObjectNode props=node.putObject("properties");NamedNodeMap attributes=value.getAttributes();for(int i=0;i<attributes.getLength();i++)props.put(attributes.item(i).getNodeName(),attributes.item(i).getNodeValue());ArrayNode children=node.putArray("children");NodeList list=value.getChildNodes();for(int i=0;i<list.getLength();i++){Node child=list.item(i);if(child instanceof Element e)walkXml(e,children,depth+1,count);else if(child.getNodeType()==Node.TEXT_NODE&&!child.getTextContent().isBlank())props.put("text",child.getTextContent());}}
+    static void walkJson(JsonNode value,ArrayNode into,int depth,int[] count,String name){if(depth>64||++count[0]>4096)throw new IllegalArgumentException("Plan structure exceeds interpretation limits");if(value.isArray()){for(JsonNode n:value)walkJson(n,into,depth+1,count,name);return;}if(!value.isObject())return;ObjectNode props=Profiles.JSON.createObjectNode();value.fields().forEachRemaining(e->{if(e.getValue().isValueNode())props.set(e.getKey(),e.getValue());});String title=value.path("Node Type").asText(value.path("operatorType").asText(value.path("name").asText(value.path("operation").asText(name))));ArrayNode children=into;if(!props.isEmpty()){ObjectNode node=into.addObject().put("operator",title.isBlank()?"Plan properties":title);node.set("properties",props);children=node.putArray("children");}final ArrayNode target=children;value.fields().forEachRemaining(e->{if(e.getValue().isContainerNode())walkJson(e.getValue(),target,depth+1,count,e.getKey());});}
+    static void walkXml(Element value,ArrayNode into,int depth,int[] count){if(depth>64||++count[0]>4096)throw new IllegalArgumentException("Plan structure exceeds interpretation limits");ObjectNode node=into.addObject().put("operator",value.hasAttribute("PhysicalOp")?value.getAttribute("PhysicalOp"):value.getTagName());ObjectNode props=node.putObject("properties");NamedNodeMap attributes=value.getAttributes();for(int i=0;i<attributes.getLength();i++)props.put(attributes.item(i).getNodeName(),attributes.item(i).getNodeValue());ArrayNode children=node.putArray("children");NodeList list=value.getChildNodes();for(int i=0;i<list.getLength();i++){Node child=list.item(i);if(child instanceof Element e)walkXml(e,children,depth+1,count);else if(child.getNodeType()==Node.TEXT_NODE&&!child.getTextContent().isBlank())props.put("text",child.getTextContent());}}
+    /** Binds positional plan parameters; typed objects are Oracle-only. */
+    static void bind(PreparedStatement statement,JsonNode parameters)throws SQLException{for(int i=0;i<parameters.size();i++){JsonNode value=parameters.get(i);if(value.isObject()){if(!OracleDialect.isOracle(statement.getConnection()))throw new IllegalArgumentException("Typed Oracle parameters require an Oracle connection");OracleSql.checkInputParameters(Profiles.JSON.createArrayNode().add(value));OracleSql.bind(statement,i+1,value);}else if(value.isNull())statement.setNull(i+1,Types.NULL);else if(value.isNumber())statement.setBigDecimal(i+1,value.decimalValue());else if(value.isBoolean())statement.setBoolean(i+1,value.asBoolean());else statement.setString(i+1,value.asText());}}
 }

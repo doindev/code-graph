@@ -81,7 +81,10 @@ public final class Main {
 
         registry.lifecycle().start();
         System.err.println("code-graph: project idle TTL " + projectTtl);
-        try (workspace; registry;
+        var activity = io.doindev.codegraph.mcp.activity.ActivityLogs.open(io.doindev.codegraph.mcp.activity.ActivityLogs.attribution(workspace, dba == null ? null : ProjectContextBridge.repositoryAttribution(dba)));
+        CodeGraphMcpServer.recorder(activity.recorder());
+        if (dba != null && activity.recorder().log() != null) dba.activityLog(new io.doindev.codegraph.mcp.activity.ActivityLogEndpoint(activity));
+        try (workspace; registry; activity;
              CodeGraphMcpServer ignored = CodeGraphMcpServer.serveStdio("code-graph", BuildIdentity.version(), tools)) {
             System.err.println("code-graph: watching onboarded projects for changes; serving MCP over stdio");
             ignored.awaitStdioTermination();
@@ -123,7 +126,7 @@ public final class Main {
         String mode = argValue(args, "--graph-storage", "memory");
         if (!mode.equals("memory") && !mode.equals("hybrid"))
             throw new IllegalArgumentException("--graph-storage must be memory or hybrid");
-        long budget = io.doindev.codegraph.storage.GraphStorage.parseBudget(argValue(args, "--graph-memory", "1g"));
+        long budget = io.doindev.codegraph.storage.GraphStorage.parseBudget(graphMemory(args, ServerSettings.load(), "1g"));
         boolean hybrid = mode.equals("hybrid");
         String workspaceFile = argValue(args, "--workspace", null);
         if (workspaceFile != null) {
@@ -175,13 +178,42 @@ public final class Main {
     }
 
     public static Duration projectTtl(String[] args) {
+        return projectTtl(args, ServerSettings.load());
+    }
+
+    /** Explicit --project-ttl, then the persisted settings value, then {@link ProjectLifecycle#DEFAULT_TTL}. */
+    public static Duration projectTtl(String[] args, ServerSettings settings) {
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--project-ttl")) {
                 if (i + 1 == args.length) throw new IllegalArgumentException("--project-ttl needs a duration");
                 return ProjectLifecycle.parseTtl(args[i + 1]);
             }
         }
+        var persisted = settings.text(SETTING_PROJECT_TTL);
+        if (persisted.isPresent()) {
+            try { return ProjectLifecycle.parseTtl(persisted.get()); }
+            catch (IllegalArgumentException e) {
+                System.err.println("code-graph: ignoring invalid persisted projectTtl '" + persisted.get() + "'");
+            }
+        }
         return ProjectLifecycle.DEFAULT_TTL;
+    }
+
+    public static final String SETTING_PROJECT_TTL = "projectTtl";
+    public static final String SETTING_GRAPH_MEMORY = "graphMemory";
+
+    /** Explicit --graph-memory, then the persisted settings value, then the supplied default. */
+    public static String graphMemory(String[] args, ServerSettings settings, String fallback) {
+        String explicit = argValue(args, "--graph-memory", null);
+        if (explicit != null) return explicit;
+        var persisted = settings.text(SETTING_GRAPH_MEMORY);
+        if (persisted.isPresent()) {
+            try { io.doindev.codegraph.storage.GraphStorage.parseBudget(persisted.get()); return persisted.get(); }
+            catch (IllegalArgumentException e) {
+                System.err.println("code-graph: ignoring invalid persisted graphMemory '" + persisted.get() + "'");
+            }
+        }
+        return fallback;
     }
 
     private static String argValue(String[] args, String flag, String fallback) {

@@ -264,7 +264,11 @@ public final class VizServer implements AutoCloseable {
     }
 
     private String browse(String path) {
-        VizControl.DirListing listing = control.browse(path);
+        return listingJson(control.browse(path)).toString();
+    }
+
+    /** The Add project picker's listing as JSON; the DBA repository picker reuses it. */
+    public static ObjectNode listingJson(VizControl.DirListing listing) {
         ObjectNode out = JSON.createObjectNode();
         out.put("path", listing.path());
         if (listing.parent() != null) {
@@ -277,7 +281,7 @@ public final class VizServer implements AutoCloseable {
             row.put("path", entry.path());
             row.put("looksLikeRepo", entry.looksLikeRepo());
         }
-        return out.toString();
+        return out;
     }
 
     private static String addJobJson(VizControl.AddJob job) {

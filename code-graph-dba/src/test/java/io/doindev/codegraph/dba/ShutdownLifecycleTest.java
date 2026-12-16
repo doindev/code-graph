@@ -11,23 +11,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ShutdownLifecycleTest {
     @TempDir Path root;
+    static void ioFailure(org.junit.jupiter.api.function.Executable startup){
+        Throwable failure=assertThrows(Exception.class,startup);while(failure!=null&&!(failure instanceof IOException))failure=failure.getCause();
+        assertNotNull(failure,"startup must fail because of the filesystem");
+    }
     DbaConfig config(){return new DbaConfig(root,64L<<20,1,10,5,10,60,"none");}
-    @Test void startupFailureReleasesDirectoryLockAndLogsFilesystemCause()throws Exception{
+    @Test void startupFailureReleasesDirectoryLockAndLogsRootCause()throws Exception{
         var vault=new DbaTest.MemoryVault();try(var profiles=new Profiles(root,vault)){}
-        Files.createFile(root.resolve("compare-exports")); // Deterministic filesystem startup failure, no ACL edits.
+        Files.writeString(root.resolve("reusable-approvals.json"),"not json"); // Deterministic startup failure after the directory lock, no ACL edits.
         var log=new ByteArrayOutputStream();PrintStream previous=System.err;
-        try{System.setErr(new PrintStream(log));assertThrows(IOException.class,()->new DbaRuntime(config(),vault,false));}
+        try{System.setErr(new PrintStream(log));ioFailure(()->new DbaRuntime(config(),vault,false));}
         finally{System.setErr(previous);}
-        assertTrue(log.toString().contains("DBA startup failed"));assertTrue(log.toString().contains("compare-exports"));
+        assertTrue(log.toString().contains("DBA startup failed"));assertTrue(log.toString().contains("caused by JsonParseException"),log.toString());
         try(var reopened=new Profiles(root,vault)){assertEquals(root.toAbsolutePath(),reopened.directory());}
-        Files.delete(root.resolve("compare-exports"));
+        Files.delete(root.resolve("reusable-approvals.json"));
         try(var restarted=new DbaRuntime(config(),vault,false)){}
         try(var reopened=new Profiles(root,vault)){}
     }
     @Test void laterStartupFailureAlsoReleasesPreviouslyOpenedComponents()throws Exception{
         var vault=new DbaTest.MemoryVault();try(var profiles=new Profiles(root,vault)){}
-        Files.writeString(root.resolve("oracle-datapump-observations.json"),"not json");
-        assertThrows(IOException.class,()->new DbaRuntime(config(),vault,false));
+        Files.writeString(root.resolve("reusable-approvals.json"),"not json");
+        ioFailure(()->new DbaRuntime(config(),vault,false));
         try(var reopened=new Profiles(root,vault)){}
     }
     @Test void cleanupContinuesAfterFailureAndOwnershipIsReleasedLast()throws Exception{
@@ -45,31 +49,6 @@ class ShutdownLifecycleTest {
         var log=new ByteArrayOutputStream();PrintStream previous=System.err;
         try{System.setErr(new PrintStream(log));ShutdownResources.failure("DBA startup",new AccessDeniedException(root.resolve("compare-exports").toString()));ShutdownResources.failure("closing driver",new java.sql.SQLException("password=secret-test-marker"));}finally{System.setErr(previous);}
         assertTrue(log.toString().contains("permissions/ownership"));assertTrue(log.toString().contains("does not establish a file-lock conflict"));assertFalse(log.toString().contains("secret-test-marker"));
-    }
-    @Test void rawHandlesCloseEvenWhileConsumersRetainTheirStreams()throws Exception{
-        var files=new TrackedFiles();Path file=root.resolve("file.part");var out=files.output(file,StandardOpenOption.CREATE_NEW);out.write(1);var in=files.input(file);
-        files.close();files.close();assertThrows(IOException.class,()->in.read());assertThrows(IOException.class,()->out.write(2));
-        Path renamed=root.resolve("released.part");Files.move(file,renamed);Files.delete(renamed);assertThrows(IOException.class,()->files.input(renamed));
-    }
-    @Test void activeComparisonDraftIsClosedAndRemovedAtShutdown()throws Exception{
-        var artifacts=new CompareArtifacts(root,owner->true);var draft=artifacts.create("human","compare");draft.writer.write("SELECT 1;");draft.writer.flush();
-        artifacts.close();artifacts.close();try(var files=Files.list(root.resolve("compare-exports"))){assertEquals(0,files.count());}
-        assertThrows(IllegalArgumentException.class,draft::publish);assertThrows(SecurityException.class,()->artifacts.create("human","later"));
-        try{draft.close();}catch(IOException expected){}
-        assertEquals(0,artifacts.telemetry().path("reservedDiskBytes").asLong());
-    }
-    @Test @Timeout(10) void shutdownReleasesFileWhileDownloadIsBlockedOnClient()throws Exception{
-        var artifacts=new CompareArtifacts(root,owner->true);String id;
-        try(var draft=artifacts.create("human","compare")){draft.writer.write("x".repeat(40000));id=draft.publish().path("artifactId").asText();}
-        var exchange=new BlockedDownload();
-        try(var executor=Executors.newVirtualThreadPerTaskExecutor()){
-            var download=executor.submit(()->{try{artifacts.download("human",id,exchange);return false;}catch(IOException expected){return true;}});
-            try{
-                assertTrue(exchange.started.await(2,TimeUnit.SECONDS));artifacts.close();
-                try(var files=Files.list(root.resolve("compare-exports"))){assertEquals(0,files.count(),"Closing must release the download's file handle without waiting for the client");}
-            }finally{exchange.release.countDown();}
-            assertTrue(download.get(2,TimeUnit.SECONDS));
-        }finally{exchange.release.countDown();artifacts.close();}
     }
     static final class BlockedDownload extends com.sun.net.httpserver.HttpExchange {
         final CountDownLatch started=new CountDownLatch(1),release=new CountDownLatch(1);
@@ -91,10 +70,6 @@ class ShutdownLifecycleTest {
         public void setAttribute(String name,Object value){}
         public void setStreams(InputStream in,OutputStream out){}
         public com.sun.net.httpserver.HttpPrincipal getPrincipal(){return null;}
-    }
-    @Test void comparisonSpoolClosesHeldReaderBeforeDeletion()throws Exception{
-        var budget=new CompareData.Budget(256L<<20);var data=new CompareData(root,budget);Path file=data.path();Files.writeString(file,"row\n");var reader=data.handles.reader(file);
-        budget.close();assertFalse(Files.exists(file));assertFalse(Files.exists(data.directory));reader.close();
     }
     @Test @Timeout(15) void shutdownCancelsRunningWorkAndDisposesQueuedWorkExactlyOnce()throws Exception{
         try(var profiles=new Profiles(root,new DbaTest.MemoryVault());var connections=new Connections(profiles);var jobs=new QueryJobs(connections,config(),owner->true)){

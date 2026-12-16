@@ -7,6 +7,10 @@ public final class CgraphMain {
     private CgraphMain() {}
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("skills")) {
+            try { System.exit(SkillDistribution.command(Arrays.asList(args).subList(1, args.length), System.out)); }
+            catch (IllegalArgumentException e) { System.err.println("cgraph skills: " + e.getMessage()); System.exit(2); }
+        }
         if (Arrays.asList(args).contains("--help") || Arrays.asList(args).contains("-h")) {
             System.out.println(HELP); return;
         }
@@ -17,6 +21,9 @@ public final class CgraphMain {
         if (Arrays.asList(args).contains("--print-config")) {
             System.out.println(String.join("\n", effective)); return;
         }
+        // Refresh installed skill copies the user has not edited; edited copies are left alone.
+        try { var updated = SkillDistribution.forCurrentUser().autoUpdate(); if (!updated.isEmpty()) System.err.println("cgraph: updated code-graph skill for " + String.join(", ", updated)); }
+        catch (Exception ignored) {}
         HttpMain.main(effective);
     }
 
@@ -42,7 +49,7 @@ public final class CgraphMain {
         if (defaults) {
             defaultValue(result, "--port", "3000");
             defaultValue(result, "--graph-storage", "hybrid");
-            defaultValue(result, "--graph-memory", "1536m");
+            defaultValue(result, "--graph-memory", io.doindev.codegraph.mcp.Main.graphMemory(new String[0], io.doindev.codegraph.mcp.ServerSettings.load(), "1536m"));
             if (ui) { defaultValue(result, "--viz", "8137"); if (admin && !result.contains("--viz-admin")) result.add("--viz-admin"); }
             if (dba) { if (!result.contains("--dba")) result.add("--dba"); if(!result.contains("--yolo")) defaultValue(result, "--dba-approval-mode", "desktop"); }
         }
@@ -62,9 +69,11 @@ public final class CgraphMain {
         No directory is onboarded unless --root, --workspace or CODE_GRAPH_ROOT specifies one.
         Keep this terminal open; Ctrl+C stops the server. No service is installed.
 
+        Agent skill:  cgraph skills status|install|uninstall [--clients all|claude,copilot,codex,windsurf] [--project DIR] [--force]
+
           --port N                   MCP port (3000)
           --viz N                    Web UI port (8137)
-          --graph-memory 1536m       Graph/cache budget (default), NOT a total RAM or JVM heap cap
+          --graph-memory 1536m       Graph/cache budget (default, or the value saved in Settings), NOT a total RAM or JVM heap cap
           --graph-storage MODE       hybrid (default) or memory
           --dba-approval-mode MODE   desktop (default), auto, browser, none
           --yolo                    DANGER: automatically authorize local MCP DBA operations; requires DBA
@@ -75,7 +84,7 @@ public final class CgraphMain {
           --dba-maven-cert PATH      Optional public CA PEM for Maven downloads
           --dba-maven-insecure-tls true|false  UNSAFE: disable download TLS checks (default false)
           --root PATH                Explicitly onboard a project; repeatable
-          --project-ttl 10m|1h        Idle project lifetime
+          --project-ttl 10m|4h        Idle project lifetime (default 4h, or the value saved in Settings)
           --no-ui                    Do not start the web UI
           --no-admin                 Read-only graph UI
           --no-dba                   Disable DBA and its default approval setting

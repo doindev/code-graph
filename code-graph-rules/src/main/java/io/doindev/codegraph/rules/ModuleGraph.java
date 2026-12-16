@@ -5,11 +5,13 @@ import io.doindev.codegraph.config.CodeGraphConfig;
 import io.doindev.codegraph.model.Direction;
 import io.doindev.codegraph.model.Edge;
 import io.doindev.codegraph.model.Node;
+import io.doindev.codegraph.model.NodeId;
 import io.doindev.codegraph.model.NodeKind;
 import io.doindev.codegraph.query.GraphQuery;
 import io.doindev.codegraph.util.Globs;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,7 +49,10 @@ public final class ModuleGraph {
         CodeGraphConfig.Architecture architecture = effective.architecture();
         ModuleGraph result = new ModuleGraph();
         result.limit = graph.materializationLimit();
-        graph.scanNodes(Set.of(NodeKind.TYPE, NodeKind.FUNCTION, NodeKind.VARIABLE, NodeKind.FILE), node -> {
+        if (result.projectBySequentialScan(graph, architecture)) {
+            return result;
+        }
+        graph.scanNodes(SOURCE_KINDS, node -> {
             String fromPath = node.relPath();
             if (fromPath == null) {
                 return;
@@ -74,6 +79,49 @@ public final class ModuleGraph {
             }
         });
         return result;
+    }
+
+    private static final Set<NodeKind> SOURCE_KINDS = Set.of(NodeKind.TYPE, NodeKind.FUNCTION, NodeKind.VARIABLE, NodeKind.FILE);
+
+    /** Thrown to abandon the sequential projection when the graph is larger than the materialization limit. */
+    private static final class TooLarge extends RuntimeException {
+        TooLarge() { super(null, null, false, false); }
+    }
+
+    /**
+     * The same projection from two sequential passes (node paths, then every edge once) instead of an edge
+     * lookup per node and a node lookup per edge, which on a paged store re-reads a page each time. It keeps
+     * one path per node in memory, so it is used only while the graph fits the materialization limit;
+     * returns false, having added nothing, when it does not.
+     */
+    private boolean projectBySequentialScan(GraphQuery graph, CodeGraphConfig.Architecture architecture) {
+        Map<NodeId, String> paths = new HashMap<>();
+        Set<NodeId> sources = new HashSet<>();
+        try {
+            graph.scanNodes(null, node -> {
+                if (node.relPath() == null) return;
+                if (paths.size() >= limit) throw new TooLarge();
+                paths.put(node.id(), node.relPath());
+                if (SOURCE_KINDS.contains(node.kind())) sources.add(node.id());
+            });
+        } catch (TooLarge tooLarge) {
+            return false;
+        }
+        graph.scanAllEdges(BlastScore.IMPACT_KINDS, edge -> {
+            if (edge.confidence() < MIN_CONFIDENCE || !sources.contains(edge.from())) return;
+            String toPath = paths.get(edge.to());
+            if (toPath == null) return;
+            String fromModule = moduleOf(paths.get(edge.from()), architecture);
+            String toModule = moduleOf(toPath, architecture);
+            if (fromModule.equals(toModule)) return;
+            edges.computeIfAbsent(fromModule, k -> new TreeMap<>())
+                    .computeIfAbsent(toModule, k -> {
+                        if (++edgePairs > limit) throw new IllegalArgumentException("module projection exceeds hybrid query bound");
+                        return new ModuleEdgeBuilder();
+                    })
+                    .add(edge.from().value() + " -> " + edge.to().value());
+        });
+        return true;
     }
 
     /** First-match-wins blueprint glob; falls back to the top-level directory. */

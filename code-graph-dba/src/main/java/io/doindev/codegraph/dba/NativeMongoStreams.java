@@ -27,7 +27,7 @@ final class NativeMongoStreams implements AutoCloseable {
     }
     ObjectNode execute(NativeConnections.Lease lease,NativeTarget target,JsonNode command,QueryJobs.Job job,JsonNode review,Runnable authority)throws Exception{
         classify(target,command);check(job,authority);
-        String scope=CatalogScanner.hash(job.owner+"\n"+review.path("target")+"\n"+review.path("targetRevision")+"\n"+review.path("bindingRevision"));
+        String scope=Hashes.hash(job.owner+"\n"+review.path("target")+"\n"+review.path("targetRevision")+"\n"+review.path("bindingRevision"));
         MongoStreamCursor.Position position=command.has("cursor")?cursors.decode(command.path("cursor").asText(),scope):null;
         BsonDocument resume=position==null?null:position.resume();
         var database=lease.mongo.getDatabase(target.database()).withReadPreference(ReadPreference.primary()).withTimeout(job.remainingSeconds(),TimeUnit.SECONDS);

@@ -86,7 +86,7 @@ class IndexFreshnessTest {
             var executor=Executors.newVirtualThreadPerTaskExecutor()){
             var status=tool(registry,"index_status");String instance=result(status,args()).path("indexInstanceId").asText();
             Future<ToolResponse> wait=executor.submit(()->status.call(args().put("minGeneration",999).put("indexInstanceId",instance).put("waitMillis",100)));
-            Thread.sleep(25);time.set(Duration.ofHours(2).toNanos());
+            Thread.sleep(25);time.set(Duration.ofHours(5).toNanos()); // past the 4h default idle TTL
             assertEquals(0,registry.lifecycle().status("test").activeOperations());
             assertEquals(Instant.EPOCH,registry.lifecycle().status("test").lastActivityAt());
             assertEquals(1,registry.lifecycle().expireIdle());

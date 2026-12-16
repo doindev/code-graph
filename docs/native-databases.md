@@ -265,7 +265,7 @@ lock, uses XACT_ABORT and a bounded lock timeout, and supports rollback for the
 verified ordinary-table operation subset. Migration preparation has SQL Server
 identifier/type support and conservatively reports transaction guarantees separately.
 Native column/key/index/constraint capture supports structured comparisons.
-See [the designer](dba-table-designer.md) for recovery. Integrated/Kerberos/Entra
+Integrated/Kerberos/Entra
 auth certification, SQL Agent and backup/restore remain incomplete. Azure SQL is
 not certified by a local SQL Server container.
 
@@ -283,10 +283,9 @@ Run from the repository root using JDK 25, Maven and Docker:
     ./code-graph-dba/test-redis-topologies.ps1 -Topology cluster
     ./code-graph-dba/test-native-vendors.ps1 -Engine mongodb -Performance
     ./code-graph-dba/test-native-vendors.ps1 -Engine redis -Performance
-    ./code-graph-dba/test-sqlserver-native.ps1 -AcceptDeveloperEula -DriverJar <existing-microsoft-jdbc-jar>
     mvn test -Djava.awt.headless=true
 
-The SQL Server switch is explicit EULA acceptance for local testing. The scripts
+The scripts
 create uniquely named, ownership-labelled containers on loopback ephemeral ports,
 remove owned containers and anonymous volumes in finally, and remove newly
 introduced unused images. Pre-existing images/containers are preserved. No broad

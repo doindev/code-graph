@@ -36,7 +36,7 @@ final class ApprovalReviewServer implements AutoCloseable {
         }catch(IOException e){throw new IllegalStateException("Cannot start local approval review");}
         if(grants.size()>=32)throw new IllegalArgumentException("Too many detailed reviews");
         String token=BrowserAuth.token(),code=String.format(Locale.ROOT,"%010d",new SecureRandom().nextLong(10_000_000_000L));
-        grants.put(id,new Grant(id,CatalogScanner.hash(token),CatalogScanner.hash(code),expires));idleSince=0;
+        grants.put(id,new Grant(id,Hashes.hash(token),Hashes.hash(code),expires));idleSince=0;
         return new ApprovalBroker.Handoff(URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/dba/review#"+token),code);
     }
     boolean alive(String session){return scopes.containsKey(session)&&auth.alive(session);}
@@ -48,7 +48,7 @@ final class ApprovalReviewServer implements AutoCloseable {
         if(path.equals(prefix)&&method.equals("POST"))return;
         if(path.equals(prefix+"/permission-targets")&&method.equals("POST"))return;
         if(path.startsWith(prefix+"/permission-targets/")&&Set.of("GET","DELETE").contains(method)&&path.substring((prefix+"/permission-targets/").length()).matches("[a-f0-9-]{36}"))return;
-        if(path.startsWith(prefix+"/")&&Set.of("claim","renew","release","draft","test","test-draft").contains(path.substring(prefix.length()+1)))return;
+        if(path.startsWith(prefix+"/")&&Set.of("claim","renew","release").contains(path.substring(prefix.length()+1)))return;
         if(Set.of("/api/dba/templates","/api/dba/session").contains(path)&&method.equals("GET"))return;
         if(path.startsWith("/api/dba/jobs/")&&path.substring("/api/dba/jobs/".length()).matches("[a-f0-9-]{36}(/cancel)?"))return;
         if(path.startsWith("/api/dba/setup/")&&method.equals("POST")&&Set.of("driver-status","driver-install","driver-inspect","properties","key-validate","file-select").contains(path.substring("/api/dba/setup/".length())))return;
@@ -83,7 +83,7 @@ final class ApprovalReviewServer implements AutoCloseable {
         byte[] bytes=x.getRequestBody().readNBytes(1025);if(bytes.length>1024)throw new IllegalArgumentException("Pairing request too large");
         JsonNode input;try{input=Profiles.JSON.readTree(bytes);}finally{Arrays.fill(bytes,(byte)0);}
         if(input==null||!input.isObject())throw new IllegalArgumentException("Pairing request required");
-        String token=input.path("token").asText(),code=input.path("code").asText(),hash=CatalogScanner.hash(token.isEmpty()?code:token);Grant found=null;
+        String token=input.path("token").asText(),code=input.path("code").asText(),hash=Hashes.hash(token.isEmpty()?code:token);Grant found=null;
         for(Grant grant:grants.values())if(grant.expires>now&&BrowserAuth.equal(hash,token.isEmpty()?grant.codeHash:grant.hash)){found=grant;break;}
         if(found==null){failedAttempts++;throw new SecurityException("Invalid or expired pairing request");}
         broker.pending(found.request);grants.remove(found.request);

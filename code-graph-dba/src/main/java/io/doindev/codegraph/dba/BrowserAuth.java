@@ -27,28 +27,7 @@ final class BrowserAuth implements AutoCloseable {
         final Session workspace;
         Tab(String parent,String id,String document,long expires){this.parent=parent;this.id=id;this.document=document;workspace=new Session(parent+":"+id,"",expires);seen=System.currentTimeMillis();}
     }
-    /** Separate workspaces for tabs sharing a cookie. A duplicated tab cannot steal a live document. */
-    synchronized String registerTab(String parent,String requested,String document){
-        prune();Session session=sessions.get(parent);if(session==null)throw new SecurityException("DBA session expired");
-        UUID.fromString(requested);UUID.fromString(document);String key=parent+":"+requested;Tab tab=tabs.get(key);
-        if(tab!=null&&!tab.document.equals(document)&&!tab.document.isEmpty()&&System.currentTimeMillis()-tab.seen<120_000){requested=UUID.randomUUID().toString();key=parent+":"+requested;tab=null;}
-        if(tab==null){if(tabs.size()>=24||tabs.values().stream().filter(t->t.parent.equals(parent)).count()>=8)throw new IllegalArgumentException("Close or reuse a DBA workspace (maximum eight per browser session)");
-            tab=new Tab(parent,requested,document,session.expires());
-            if(tabs.values().stream().noneMatch(t->t.parent.equals(parent))){tab.workspace.workspace=session.workspace;tab.workspace.workspaceRevision=session.workspaceRevision;session.workspace=EMPTY_WORKSPACE.clone();session.workspaceRevision++;}
-            tabs.put(key,tab);
-        }
-        tab.document=document;tab.seen=System.currentTimeMillis();return key;
-    }
-    synchronized String requireTab(String parent,String id,String document){
-        prune();if(id==null||document==null)throw new SecurityException("Both DBA workspace and document headers are required");UUID.fromString(id);UUID.fromString(document);Tab tab=tabs.get(parent+":"+id);
-        if(tab==null||!tab.document.equals(document))throw new SecurityException("DBA tab ownership expired; reload this page");return tab.workspace.id();
-    }
     synchronized void presence(String key){Tab tab=tabs.get(key);if(tab==null)throw new SecurityException("Unknown DBA tab");tab.seen=System.currentTimeMillis();}
-    synchronized String legacyWorkspace(String parent){List<Tab> candidates=tabs.values().stream().filter(t->t.parent.equals(parent)).toList();if(candidates.size()>1)throw new SecurityException("Explicit DBA workspace headers required with multiple tabs");return candidates.isEmpty()?parent:candidates.getFirst().workspace.id();}
-    synchronized void leaveTab(String key){Tab tab=tabs.get(key);if(tab!=null){tab.document="";tab.seen=System.currentTimeMillis();}}
-    synchronized boolean collaborationAlive(String key){if(!alive(key))return false;Tab tab=tabs.get(key);return tab==null||System.currentTimeMillis()-tab.seen<120_000;}
-    synchronized List<String> responsiveTabs(){prune();long now=System.currentTimeMillis();return tabs.values().stream().filter(t->!t.document.isEmpty()&&now-t.seen<25_000).map(t->t.workspace.id()).sorted().toList();}
-    synchronized boolean tabResponsive(String key){return !key.contains(":")?alive(key):responsiveTabs().contains(key);}
     private Session workspaceSession(String id){prune();Session s=sessions.get(id);if(s==null&&tabs.containsKey(id))s=tabs.get(id).workspace;if(s==null)throw new SecurityException("DBA session expired");return s;}
     private void checkWorkspaceBudget(String id,int bytes){String parent=id.contains(":")?id.substring(0,id.indexOf(':')):id;long total=sessions.get(parent).workspace.length;for(Tab tab:tabs.values())if(tab.parent.equals(parent))total+=tab.workspace.workspace.length;if(total-workspaceSession(id).workspace.length+bytes>(16L<<20))throw new IllegalArgumentException("DBA browser workspace allowance exceeded (16 MiB shared across tabs)");}
     BrowserAuth(Path directory)throws IOException {this(directory,"dba_session");}
@@ -78,9 +57,6 @@ final class BrowserAuth implements AutoCloseable {
     synchronized boolean alive(String id){prune();return sessions.containsKey(id)||tabs.containsKey(id);}
     synchronized byte[] workspace(String id){return workspaceSession(id).workspace.clone();}
     synchronized void workspace(String id,byte[] state){Session s=workspaceSession(id);checkWorkspaceBudget(id,state.length);Arrays.fill(s.workspace,(byte)0);s.workspace=state.clone();s.workspaceRevision++;}
-    record WorkspaceState(byte[] state,long revision){}
-    synchronized WorkspaceState workspaceState(String id){Session s=workspaceSession(id);return new WorkspaceState(s.workspace.clone(),s.workspaceRevision);}
-    synchronized long replaceWorkspace(String id,long expected,byte[] state){Session s=workspaceSession(id);if(s.workspaceRevision!=expected)throw new IllegalArgumentException("Browser workspace changed; refresh document metadata before editing");checkWorkspaceBudget(id,state.length);Arrays.fill(s.workspace,(byte)0);s.workspace=state.clone();return ++s.workspaceRevision;}
     private void prune(){long now=System.currentTimeMillis();sessions.values().removeIf(s->{if(s.expires()>=now)return false;Arrays.fill(s.workspace,(byte)0);return true;});tabs.values().removeIf(t->{if(sessions.containsKey(t.parent))return false;Arrays.fill(t.workspace.workspace,(byte)0);return true;});}
     @Override public synchronized void close(){sessions.values().forEach(s->Arrays.fill(s.workspace,(byte)0));tabs.values().forEach(t->Arrays.fill(t.workspace.workspace,(byte)0));tabs.clear();sessions.clear();}
 }

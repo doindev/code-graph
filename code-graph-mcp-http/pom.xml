@@ -51,6 +51,15 @@
 
   <build>
     <finalName>code-graph-server</finalName>
+    <!-- Bundle the agent skill so `cgraph skills install` works without a source checkout. -->
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <resource>
+        <directory>${project.basedir}/../skills</directory>
+        <targetPath>codegraph/skills</targetPath>
+        <includes><include>clients.properties</include><include>code-graph/**</include></includes>
+      </resource>
+    </resources>
     <plugins>
       <!-- Runnable distribution JAR; keep native libraries/service descriptors in separate dependency JARs. -->
       <plugin>

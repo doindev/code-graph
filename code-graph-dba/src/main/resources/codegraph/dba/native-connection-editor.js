@@ -7,7 +7,7 @@ export function renderNativeConnection({template, profile, panel, field, el}) {
   field(general,'username','Username / ACL user',profile?.username??'');
   field(general,'password','Password · write-only OS vault','',{type:'password',placeholder:profile?.hasCredential?'Unchanged unless replaced':'Not saved until Save'});
   field(general,'password-action','Saved password',profile?.hasCredential?'Keep':'Replace',{choices:['Keep','Replace','Remove']});
-  field(general,'native-access','Operation access',profile?.readOnly===false?'Allow reviewed writes':'Read only',{choices:['Read only','Allow reviewed writes'],help:'Enabling writes does not grant agent permission. Normal agent approvals and browser mutation review still apply.'});
+  
   panel('Driver').append(el('p',template.name+' uses a bundled native client ('+template.clientVersion+'). No JDBC driver download is required.'));
   const auth=panel('Authentication & TLS');
   field(auth,'tls','TLS',options.tls===undefined?'Endpoint default':String(options.tls),{choices:['Endpoint default','true','false'],
@@ -43,7 +43,7 @@ export function renderNativeConnection({template, profile, panel, field, el}) {
 
 export function nativeConnectionDraft({template,profile,get,shade}) {
   const result={templateId:template.id,transport:template.transport,name:get('name'),color:shade,url:get('url'),
-    username:get('username'),readOnly:get('native-access')!=='Allow reviewed writes',nativeOptions:{}};
+    username:get('username'),readOnly:profile?.readOnly??false,nativeOptions:{}};
   if(profile?.id)result.connectionId=profile.id;
   for(const key of ['database','topology','authDatabase','authMechanism','replicaSet','readPreference','sentinelMaster'])
     if(get(key)!=='')result.nativeOptions[key]=get(key);

@@ -143,11 +143,6 @@
       </dependency>
       <dependency>
         <groupId>io.doindev</groupId>
-        <artifactId>code-graph-store-neo4j</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.doindev</groupId>
         <artifactId>code-graph-store-arangodb</artifactId>
         <version>${project.version}</version>
       </dependency>

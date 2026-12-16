@@ -18,19 +18,19 @@ class NativeReviewTest {
             String id=profile.path("id").asText();
             var input=Profiles.JSON.createObjectNode().put("connectionId",id).put("connectionName","Review").put("database","0");
             input.putArray("command").add("SET").add("example").add("value");
-            var review=nativeOps.prepareBrowser("human",input);String reviewId=review.path("id").asText();
-            assertTrue(review.path("mutation").asBoolean());assertEquals(2L<<20,jobs.telemetry().path("reservedBytes").asLong());
+            var review=NativeReview.prepare(nativeOps,"human",input);String reviewId=review.path("id").asText();
+            assertTrue(review.path("mutation").asBoolean());assertEquals(0,jobs.telemetry().path("reservedBytes").asLong(),"Preparing a review reserves nothing");
             assertEquals(0,jobs.telemetry().path("activeJobs").asInt());
-            assertThrows(SecurityException.class,()->nativeOps.applyBrowser("stranger",reviewId));
-            assertThrows(SecurityException.class,()->nativeOps.discardBrowser("stranger",reviewId));
+            assertThrows(SecurityException.class,()->NativeReview.apply(nativeOps,"stranger",reviewId));
+            assertThrows(SecurityException.class,()->NativeReview.discard("stranger",reviewId));
             var altered=input.deepCopy();altered.withArray("command").set(2,Profiles.JSON.getNodeFactory().textNode("different"));
             assertThrows(IllegalArgumentException.class,()->nativeOps.validate(review,altered));
             profiles.put(id,Profiles.JSON.createObjectNode().put("name","Review").put("readOnly",true));
-            assertThrows(IllegalArgumentException.class,()->nativeOps.applyBrowser("human",reviewId));
-            nativeOps.discardBrowser("human",reviewId);
+            assertThrows(IllegalArgumentException.class,()->NativeReview.apply(nativeOps,"human",reviewId));
+            NativeReview.discard("human",reviewId);
             assertEquals(0,jobs.telemetry().path("reservedBytes").asLong());
-            assertThrows(SecurityException.class,()->nativeOps.applyBrowser("human",reviewId));
-            assertThrows(IllegalArgumentException.class,()->nativeOps.prepareBrowser("human",input));
+            assertThrows(SecurityException.class,()->NativeReview.apply(nativeOps,"human",reviewId));
+            assertThrows(IllegalArgumentException.class,()->NativeReview.prepare(nativeOps,"human",input));
         }
     }
     @Test void mutationValidationRejectsUnboundedDeletesContextOverridesAndBadShapes()throws Exception{

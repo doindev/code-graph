@@ -51,15 +51,6 @@ class ApprovalBrokerTest {
         assertEquals(0,poll("one",t1).path("requests").size());assertEquals(r.path("id"),poll("two",t2).path("requests").get(0));
         assertEquals(1,poll("one",t1).path("pendingCount").asInt());assertEquals(0,desktop.shown);
     }
-    @Test void editorConsentUsesDesktopEvenWithActiveBrowserOrSqlApprovalsDisabled()throws Exception{
-        for(String mode:List.of("auto","browser","none")){
-            records.clear();create(mode,true);presence("one",true,true);ObjectNode r=request("editor_pairing");broker.tick();
-            assertEquals(r.path("id"),desktop.displayed.path("id"));
-            desktop.callback.accept(new ApprovalBroker.Decision("editor_existing",true));
-            for(int i=0;i<100&&!r.path("state").asText().equals("complete");i++)Thread.sleep(10);
-            assertEquals("complete",r.path("state").asText());broker.close();
-        }
-    }
     @Test void leaseRejectsOtherWindowsReplayAndChanges(){
         create("browser",true);ObjectNode r=request("live_sql");String id=r.path("id").asText(),t1=presence("one",true,true),t2=presence("two",true,true);
         final String token=broker.claim("one",t1,id).path("lease").asText();
@@ -90,10 +81,6 @@ class ApprovalBrokerTest {
     @Test void desktopLossExpiresItsLeaseWithoutApproving(){
         create("desktop",false);ObjectNode r=request("connection_delete");broker.tick();desktop.available=false;broker.tick();
         assertFalse(broker.enabled());assertEquals("awaiting_approval",r.path("state").asText());assertEquals("approval_unavailable",broker.decorate(r).path("deliveryStatus").asText());
-    }
-    @Test void complexRequestsNeverApproveDirectlyOnDesktop()throws Exception{
-        create("desktop",false);ObjectNode r=request("connection_create");broker.tick();desktop.callback.accept(new ApprovalBroker.Decision("approve_once",true));
-        Thread.sleep(100);assertEquals("awaiting_approval",r.path("state").asText());
     }
     @Test void desktopDenialIsOneTimeAndExpiryDisposes()throws Exception{
         create("desktop",false);ObjectNode r=request("live_sql");broker.tick();desktop.callback.accept(new ApprovalBroker.Decision("reject",false));Thread.sleep(100);
@@ -132,8 +119,5 @@ class ApprovalBrokerTest {
         assertEquals("auto",DbaConfig.parse(new String[]{"--dba"}).orElseThrow().approvalMode());
         for(String mode:List.of("auto","browser","desktop","none"))assertEquals(mode,DbaConfig.parse(new String[]{"--dba","--dba-approval-mode",mode}).orElseThrow().approvalMode());
         assertThrows(IllegalArgumentException.class,()->DbaConfig.parse(new String[]{"--dba","--dba-approval-mode","unsafe"}));
-        var primary=new java.awt.Rectangle(0,0,1920,1080);var left=new java.awt.Rectangle(-1280,0,1280,1024);
-        assertEquals(left,DesktopApprovals.chooseBounds(new java.awt.Point(-100,30),List.of(primary,left),primary));
-        assertEquals(primary,DesktopApprovals.chooseBounds(null,List.of(primary,left),primary));
     }
 }

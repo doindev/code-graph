@@ -70,7 +70,7 @@ final class MysqlScript {
         if(delimiter.length()>16)throw new IllegalArgumentException("Use a script with an explicit DELIMITER");
         return extract("DELIMITER "+delimiter+"\n"+sql+"\n"+delimiter,maximum+64,mode);
     }
-    private static void add(List<SqlScript.Unit> units,String text,int parameters){if(units.size()>=32)throw new IllegalArgumentException("A script may contain at most 32 execution units");units.add(new SqlScript.Unit(units.size()+1,text.strip(),parameters));}
+    private static void add(List<SqlScript.Unit> units,String text,int parameters){if(units.size()>=SqlScript.MAX_UNITS)throw new IllegalArgumentException("A script may contain at most "+SqlScript.MAX_UNITS+" statements");units.add(new SqlScript.Unit(units.size()+1,text.strip(),parameters));}
     private static IllegalArgumentException invalid(){return new IllegalArgumentException("Unterminated MySQL quote, identifier, or comment; nothing was executed");}
     private MysqlScript(){}
 }
