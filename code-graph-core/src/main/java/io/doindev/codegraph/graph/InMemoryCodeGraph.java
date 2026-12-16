@@ -206,6 +206,13 @@ public final class InMemoryCodeGraph implements io.doindev.codegraph.store.Manag
     }
 
     @Override
+    public void scanAllEdges(Set<EdgeKind> kinds, java.util.function.Consumer<Edge> visitor) {
+        for (Map<EdgeKind, List<Edge>> adjacency : snapshot().out().values())
+            for (EdgeKind kind : EdgeKind.values()) if (kinds == null || kinds.isEmpty() || kinds.contains(kind))
+                adjacency.getOrDefault(kind, List.of()).forEach(visitor);
+    }
+
+    @Override
     public ClosureResult closure(NodeId start, Direction direction, Set<EdgeKind> kinds,
                                  int maxDepth, int nodeLimit, float minConfidence) {
         if (maxDepth < 1) {

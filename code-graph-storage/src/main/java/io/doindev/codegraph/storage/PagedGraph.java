@@ -410,6 +410,18 @@ public final class PagedGraph implements ManagedGraph {
             if (kinds == null || kinds.isEmpty() || kinds.contains(node.kind())) visitor.accept(node);
         })); return null; });
     }
+    /** One sequential pass over the outgoing-edge records; the kind is read from the key, so skipped kinds are never decoded. */
+    @Override public void scanAllEdges(Set<EdgeKind> kinds, Consumer<Edge> visitor) {
+        boolean all = kinds == null || kinds.isEmpty();
+        EdgeKind[] values = EdgeKind.values();
+        read(() -> { if (active != null) owner.scan(() -> active.scan("o/", (key, value) -> {
+            if (!all) {
+                int slash = key.indexOf('/', 2); // o/<base64url source id>/<kind ordinal>/<sequence>
+                if (!kinds.contains(values[Integer.parseInt(key, slash + 1, slash + 3, 10)])) return;
+            }
+            visitor.accept(RecordCodec.edge(value));
+        })); return null; });
+    }
     @Override public List<Node> allNodes(Set<NodeKind> kinds) {
         var nodes = new ArrayList<Node>();
         long[] bytes = {0};
