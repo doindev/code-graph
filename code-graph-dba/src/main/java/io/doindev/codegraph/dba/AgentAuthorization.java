@@ -32,6 +32,13 @@ final class AgentAuthorization {
         if(automatic) out.put("warning",WARNING);
         return out;
     }
+    static final String BYPASS_REASON = "Bypass approvals is on for this agent session";
+    /** A request the user's Bypass approvals choice authorized without a prompt. */
+    static ObjectNode bypassed(ObjectNode out) {
+        if(out.path("classification") instanceof ObjectNode classification)classification.put("approvalRequired",false);
+        if(out.has("approvalChoices"))out.set("approvalChoices",Profiles.JSON.createArrayNode());
+        return out.put("authorizationOutcome","auto_approved").put("authorizationReason",BYPASS_REASON).put("approvalChannel","session_bypass").put("bypassAvailable",false);
+    }
     static ObjectNode approved(ObjectNode out) {
         if(out.path("classification") instanceof ObjectNode classification)classification.put("approvalRequired",false);
         if(out.has("approvalChoices"))out.set("approvalChoices",Profiles.JSON.createArrayNode());

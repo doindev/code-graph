@@ -75,6 +75,7 @@ dialog input,dialog textarea,.connection-editor input,.connection-editor textare
 .approval-review-landing form { display: flex; gap: 1rem; align-items: end; }
 .agent-approval-dialog { max-height: 88vh; overflow: auto; }
 .agent-approval-dialog .approval-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.agent-approval-dialog .approval-actions .approval-bypass { border-color: #c2410c; color: #fb923c; }
 .agent-approval-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-approval-dialog label { display: block; margin-block: 1rem; }
 .approval-split { position: relative; display: inline-flex; }

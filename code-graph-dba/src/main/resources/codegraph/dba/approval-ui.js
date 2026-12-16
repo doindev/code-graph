@@ -47,6 +47,8 @@ export function installApprovalUI({api,button,only=null}){
       // The common choices are buttons; similar-statement rules stay in the menu.
       const primary=['session_exact','always_exact'];
       for(const choice of (request.approvalChoices||[]).filter(c=>primary.includes(c.action))){const b=el('button',choice.label);b.title=choice.reason;b.disabled=!choice.enabled;b.onclick=safely(()=>decide(choice.action));actions.append(b);}
+      // Approves this request and every other one from the same agent session, until it ends or is revoked in Permissions.
+      if(request.bypassAvailable){const bypass=el('button','Bypass approvals','approval-bypass');bypass.title='Approve this request and every other request from this agent session without asking, until the session ends. Turn it off under Permissions.';bypass.onclick=safely(()=>decide('session_bypass'));actions.append(bypass);}
       const secondary=(request.approvalChoices||[]).filter(c=>c.action!=='approve_once'&&!primary.includes(c.action));
       if(secondary.length){
         request={...request,approvalChoices:secondary};

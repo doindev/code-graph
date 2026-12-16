@@ -91,9 +91,15 @@ public final class DbaRuntime implements AutoCloseable {
         authorization.sessions(approvals.reusable.sessions);
         agentRequests.sessions(approvals.reusable.sessions);
         agentRequests.nativeOperations(nativeOperations);
+        agentRequests.bypasses(approvals.reusable);
         broker=resources.own("approval broker",ShutdownResources.STOP,new ApprovalBroker(config.yolo()?"none":config.approvalMode(),ui,new ApprovalBroker.Requests(){
             public JsonNode list(){return approvalList();}
-            public JsonNode decide(String reviewer,String id,String action,boolean acknowledged,JsonNode options){return agentRequests.has(id)?agentRequests.decide(reviewer,id,action,acknowledged,options):approvals.decide(reviewer,id,action,acknowledged,options);}
+            public JsonNode decide(String reviewer,String id,String action,boolean acknowledged,JsonNode options){
+                JsonNode outcome=agentRequests.has(id)?agentRequests.decide(reviewer,id,action,acknowledged,options):approvals.decide(reviewer,id,action,acknowledged,options);
+                // Bypass approvals covers the session's other waiting requests too, not just the one on screen.
+                if(ReusableApprovals.BYPASS.equals(action)){approvals.applyBypass();agentRequests.applyBypass();}
+                return outcome;
+            }
         },desktop,this::ownerAlive));
         reviewServer=resources.own("reviewServer",ShutdownResources.STOP,new ApprovalReviewServer(this,broker,config.directory()));
         broker.detailed(id->{if(uiEnabled&&browserAddress!=null)return new ApprovalBroker.Handoff(browserAddress.resolve("/dba#approval="+id),"");return reviewServer.open(id);});
@@ -271,6 +277,8 @@ public final class DbaRuntime implements AutoCloseable {
         String id=Profiles.text(input,"connectionId",36);if(!ReadQueries.VENDORS.contains(profiles.get(id).path("templateId").asText()))throw new IllegalArgumentException("Unsupported SELECT permission connection");
         ObjectNode result=jobs.permissionTargets(owner,id,input);QueryJobs.Job targetJob=jobs.require(owner,result.path("id").asText());targetJob.permissionReview=review;targetJob.permissionDiscovery=true;return result;
     }
+    /** Remembered rules (the Permissions page's source), for tests in this package. */
+    ReusableApprovals reusableApprovals(){return approvals.reusable;}
     private ObjectNode permissions(String principal){ObjectNode out=agents.permissions(principal);out.set("reusablePolicies",approvals.reusable.list(principal));return authorization.describe(out);}
     /** Read by HTTP transports for new sessions and activity renewals; in-flight leases stay protected. */
     public long mcpSessionIdleTimeoutMillis(){return mcpSessionSettings.idleTimeoutMillis();}

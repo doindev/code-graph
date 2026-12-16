@@ -15,6 +15,9 @@ final class AgentRequests implements AutoCloseable {
     private McpSessions sessions;
     private final RequestLedger ledger=new RequestLedger();
     void sessions(McpSessions sessions){this.sessions=sessions;}
+    private ReusableApprovals bypasses;
+    /** Where the user's per-session Bypass approvals choices live (shared with SQL approvals). */
+    void bypasses(ReusableApprovals value){bypasses=value;}
     private void sessionValid(Request r){agents.authorization.requireSession(r.principal,r.mcpSession);if(r.mcpSession!=null&&sessions!=null&&!sessions.alive(r.mcpSession,r.principal))throw new SecurityException("Requesting MCP session expired");}
     synchronized void onPending(Consumer<String> listener){onPending=listener;}
     private record Owner(String principal,String session,long expires){}
@@ -26,7 +29,7 @@ final class AgentRequests implements AutoCloseable {
     private final Profiles profiles;private final ConnectionSetup setup;private final AgentAccess agents;private final QueryJobs jobs;private final LongSupplier clock;private final Path audit;
     private final Map<String,Request> requests=new LinkedHashMap<>();private IntSupplier otherCount=()->0;
     static final class Request{
-        final ObjectNode value,payload;final String principal,hash;String state="awaiting_approval",jobId="";JsonNode result;String mcpSession;boolean admitted;volatile boolean cancellationRequested;
+        final ObjectNode value,payload;final String principal,hash;String state="awaiting_approval",jobId="",bypassId;JsonNode result;String mcpSession;boolean admitted;volatile boolean cancellationRequested;
         Request(ObjectNode value,ObjectNode payload,String principal,String hash){this.value=value;this.payload=payload;this.principal=principal;this.hash=hash;}
         void clear(){scrub(payload);}
     }
@@ -49,10 +52,14 @@ final class AgentRequests implements AutoCloseable {
         ObjectNode value=Profiles.JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("type",type).put("requestId",requestId).put("purpose",purpose).put("createdAt",clock.getAsLong()).put("expiresAt",clock.getAsLong()+approvalTimeout.getAsInt()*1000L).put("mutation",mutation(type));
         prepare(type,payload,value);
         if(type.equals("native_command"))value.set("approvalChoices",ApprovalQueue.choices(new ReusableOperation.Result(value.path("classification").path("category").asText(),false,false,"Native reusable permissions are not yet verified; exact one-time review is required"),false));
+        value.put("bypassAvailable",bypasses!=null&&mcpSession!=null&&sessions!=null&&sessions.alive(mcpSession,principal));
         Request r=new Request(value,payload,principal,hash);r.mcpSession=mcpSession;if(!capacity.tryAcquire()){r.clear();throw new IllegalArgumentException("Approval queue is full");}r.admitted=true;
         try{ledger.reserve(principal,mcpSession,requestId,hash,value.path("id").asText());record(r,"requested","");}catch(RuntimeException e){releaseAdmission(r);r.clear();throw e;}
         requests.put(value.path("id").asText(),r);trimHistory();pendingOwners.put(value.path("id").asText(),new Owner(principal,mcpSession,value.path("expiresAt").asLong()));
-        if(agents.authorization.automatic){AgentAuthorization.approved(value);startAutomatic(r);}else onPending.accept(value.path("id").asText());return status(r,false);
+        ObjectNode bypass=agents.authorization.automatic||bypasses==null?null:bypasses.bypassing(principal,mcpSession);
+        if(agents.authorization.automatic){AgentAuthorization.approved(value);startAutomatic(r,"startup_yolo");}
+        else if(bypass!=null){r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(value);startAutomatic(r,"session_bypass");}
+        else onPending.accept(value.path("id").asText());return status(r,false);
     }
     private void prepare(String type,ObjectNode payload,ObjectNode value){
         if(type.equals("native_command")){
@@ -70,8 +77,12 @@ final class AgentRequests implements AutoCloseable {
         reap();Request r=requests.get(id);if(r==null||!r.state.equals("awaiting_approval"))throw new IllegalArgumentException("Approval request expired or already consumed");
         if(action.equals("reject")){record(r,"rejected",session);r.state="rejected";pendingOwners.remove(id);r.clear();return status(r,true);}
         if(!acknowledged)throw new IllegalArgumentException("Acknowledge the exact target, diff and possible effects before approving");
-        if(!action.equals("approve_once"))throw new IllegalArgumentException("Native commands and connection tests are approved one at a time");
+        if(!action.equals("approve_once")&&!action.equals(ReusableApprovals.BYPASS))throw new IllegalArgumentException("Native commands and connection tests are approved one at a time");
         validate(r);
+        if(action.equals(ReusableApprovals.BYPASS)){
+            if(bypasses==null)throw new IllegalArgumentException("Bypass approvals is not available");
+            bypasses.bypass(r.principal,r.mcpSession);AgentAuthorization.bypassed(r.value);
+        }
         record(r,"authorized",session);
         try{
             r.result=apply(session,r,options);pendingOwners.remove(id);r.state=r.jobId.isEmpty()?"complete":"submitted";record(r,action,session);if(r.jobId.isEmpty())r.clear();return status(r,true);
@@ -90,6 +101,7 @@ final class AgentRequests implements AutoCloseable {
     private void validate(Request r){
         if(r.cancellationRequested)throw new java.util.concurrent.CancellationException();
         sessionValid(r);
+        if(r.bypassId!=null)bypasses.requireBypass(r.bypassId,r.principal,r.mcpSession);
         if(r.value.has("connectionRevision")&&!Hashes.revision(profiles.get(r.value.path("connectionId").asText())).equals(r.value.path("connectionRevision").asText()))throw new IllegalArgumentException("Connection changed after request; submit a new request");
         if(!agents.alive("agent:"+r.principal))throw new SecurityException("Agent revoked");String type=r.value.path("type").asText();
         if(type.equals("native_command"))nativeOperations.validate(r.value,r.payload);
@@ -111,9 +123,20 @@ final class AgentRequests implements AutoCloseable {
         validate(r);job.progress=stage;
         agents.authorization.audit(r.principal,r.mcpSession,stage,r.value);
     }
-    private void startAutomatic(Request r){
+    /** Approves the requests still waiting from sessions that now bypass approvals (requests made before the choice). */
+    synchronized void applyBypass(){
+        if(bypasses==null)return;reap();
+        for(Request r:List.copyOf(requests.values())){
+            if(!r.state.equals("awaiting_approval"))continue;
+            ObjectNode bypass=bypasses.bypassing(r.principal,r.mcpSession);if(bypass==null)continue;
+            try{validate(r);}catch(RuntimeException stale){continue;} // leave it for review or expiry
+            r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(r.value);
+            try{startAutomatic(r,"session_bypass");}catch(RuntimeException failed){/* startAutomatic marked it failed */}
+        }
+    }
+    private void startAutomatic(Request r,String reason){
         try{
-            validate(r);record(r,"auto_authorized","startup_yolo");r.state="submitted";
+            validate(r);record(r,"auto_authorized",reason);r.state="submitted";
             ObjectNode job=jobs.local("agent:"+r.principal,r.value.path("type").asText().equals("native_command")?r.value.path("connectionId").asText():r.value.path("target").path("connectionId").asText(),j->runAutomatic(r,j),()->{r.clear();pendingOwners.remove(r.value.path("id").asText());});
             r.jobId=job.path("id").asText();
         }catch(RuntimeException e){r.state="failed";r.clear();releaseAdmission(r);pendingOwners.remove(r.value.path("id").asText());throw e;}
@@ -123,7 +146,7 @@ final class AgentRequests implements AutoCloseable {
         if(r.value.path("type").asText().equals("native_command"))return nativeOperations.execute(job,r.value,r.payload,()->validate(r));
         return testConnection(r,job);
     }
-    private void record(Request r,String action,String session){try{if(Files.exists(audit)&&Files.size(audit)>4L<<20)Files.move(audit,audit.resolveSibling("agent-administration-approvals.previous.jsonl"),StandardCopyOption.REPLACE_EXISTING);if(!Files.exists(audit)){Files.createFile(audit);Profiles.protect(audit);}ObjectNode row=Profiles.JSON.createObjectNode().put("at",clock.getAsLong()).put("request",r.value.path("id").asText()).put("agent",r.principal).put("type",r.value.path("type").asText()).put("action",action).put("humanSession",session.equals("startup_yolo")?"":session).put("authorizationReason",r.value.path("authorizationReason").asText()).put("requestHash",r.hash);Files.writeString(audit,row+"\n",StandardCharsets.UTF_8,StandardOpenOption.APPEND);}catch(Exception e){throw new IllegalStateException("Approval audit could not be written; operation is not authorized",e);}}
+    private void record(Request r,String action,String session){try{if(Files.exists(audit)&&Files.size(audit)>4L<<20)Files.move(audit,audit.resolveSibling("agent-administration-approvals.previous.jsonl"),StandardCopyOption.REPLACE_EXISTING);if(!Files.exists(audit)){Files.createFile(audit);Profiles.protect(audit);}ObjectNode row=Profiles.JSON.createObjectNode().put("at",clock.getAsLong()).put("request",r.value.path("id").asText()).put("agent",r.principal).put("type",r.value.path("type").asText()).put("action",action).put("humanSession",Set.of("startup_yolo","session_bypass").contains(session)?"":session).put("authorizationReason",r.value.path("authorizationReason").asText()).put("requestHash",r.hash);Files.writeString(audit,row+"\n",StandardCharsets.UTF_8,StandardOpenOption.APPEND);}catch(Exception e){throw new IllegalStateException("Approval audit could not be written; operation is not authorized",e);}}
     private static boolean mutation(String type){return type.equals("native_command");}
     private static void scrub(JsonNode n){if(n instanceof ObjectNode o){o.fields().forEachRemaining(e->{if(e.getValue().isContainerNode())scrub(e.getValue());});for(String key:List.of("password","passphrase","secretProperties","credentials","privateKey","private_key","private_key_file","private_key_pwd"))if(o.has(key)){JsonNode value=o.remove(key);if(value instanceof ObjectNode child)child.removeAll();}}else if(n instanceof ArrayNode a)a.forEach(AgentRequests::scrub);}
     public synchronized void close(){requests.values().forEach(r->{r.clear();releaseAdmission(r);});requests.clear();ledger.clear();retainedCount=0;pendingOwners.clear();}

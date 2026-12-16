@@ -20,6 +20,8 @@ class AgentCallsTest {
     final AtomicInteger prompts = new AtomicInteger();
     final Set<String> shown = ConcurrentHashMap.newKeySet();
     String principal, session, database;
+    /** The decision callback of a prompt shown while no decision was queued, to answer it later. */
+    volatile java.util.function.Consumer<ApprovalBroker.Decision> held;
 
     @BeforeEach void start() throws Exception {
         database = "AGENT_" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
@@ -32,6 +34,7 @@ class AgentCallsTest {
                 prompts.incrementAndGet();
                 String action = decisions.poll();
                 if (action != null) CompletableFuture.runAsync(() -> decide.accept(new ApprovalBroker.Decision(action, true)));
+                else held = decide;
             }
             public void dismiss() {}
             public void close() {}
@@ -111,6 +114,55 @@ class AgentCallsTest {
         assertEquals("denied", denied.path("status").asText(), denied.toPrettyString());
         assertTrue(denied.path("message").asText().contains("Do not resubmit"));
         assertEquals(before + 1, prompts.get(), "a new session is prompted again");
+    }
+
+    @Test void bypassApprovalsRunsTheSessionsLaterRequestsWithoutPromptsUntilRevoked() throws Exception {
+        decisions.add(ReusableApprovals.BYPASS);
+        JsonNode created = call("dba_execute", sql("CREATE TABLE PUBLIC.B(ID INT)"));
+        assertEquals("ok", created.path("status").asText(), created.toPrettyString());
+        assertEquals(1, prompts.get());
+        for (String statement : List.of("INSERT INTO PUBLIC.B VALUES (1)", "SELECT ID FROM PUBLIC.B", "DROP TABLE PUBLIC.B")) {
+            JsonNode result = call("dba_execute", sql(statement));
+            assertEquals("ok", result.path("status").asText(), result.toPrettyString());
+            assertEquals(AgentAuthorization.BYPASS_REASON, result.path("approval").path("rule").asText(), result.toPrettyString());
+        }
+        assertEquals(1, prompts.get(), "bypass covers reads, writes and DDL from this session");
+
+        String other = UUID.randomUUID().toString();
+        runtime.registerMcpSession(other, principal, System.currentTimeMillis() + 600_000);
+        decisions.add("reject");
+        JsonNode elsewhere = runtime.agentBlockingCall(principal, other, "dba_execute", sql("SELECT 1"), null);
+        assertEquals("denied", elsewhere.path("status").asText(), elsewhere.toPrettyString());
+        assertEquals(2, prompts.get(), "another session still asks");
+
+        JsonNode rule = null;
+        for (JsonNode p : runtime.reusableApprovals().list(principal)) if (ReusableApprovals.BYPASS.equals(p.path("action").asText())) rule = p;
+        assertNotNull(rule, "the bypass is listed under Permissions");
+        assertEquals("mcp_session", rule.path("lifetime").asText());
+        runtime.reusableApprovals().change(principal, rule.path("id").asText(), null);
+        decisions.add("approve_once");
+        JsonNode afterRevoke = call("dba_execute", sql("SELECT 1"));
+        assertEquals("approved", afterRevoke.path("approval").path("decision").asText(), afterRevoke.toPrettyString());
+        assertEquals(3, prompts.get(), "revoking the bypass brings the prompt back");
+    }
+
+    @Test void bypassApprovalsAlsoApprovesTheSessionsWaitingRequests() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<JsonNode> first = pool.submit(() -> call("dba_execute", sql("SELECT 1 AS A")));
+            for (int i = 0; i < 200 && held == null; i++) Thread.sleep(25);
+            assertNotNull(held, "the first request is on screen, unanswered");
+            var onScreen = held;
+            Future<JsonNode> second = pool.submit(() -> call("dba_execute", sql("SELECT 2 AS B")));
+            Thread.sleep(300); // queued behind the first prompt
+            assertFalse(second.isDone());
+            onScreen.accept(new ApprovalBroker.Decision(ReusableApprovals.BYPASS, true));
+            for (Future<JsonNode> f : List.of(first, second)) {
+                JsonNode r = f.get(60, TimeUnit.SECONDS);
+                assertEquals("ok", r.path("status").asText(), r.toPrettyString());
+            }
+            assertEquals(1, prompts.get(), "the waiting request was approved without its own prompt");
+        } finally { pool.shutdownNow(); }
     }
 
     @Test void sqlErrorsReportTheDatabaseMessageNotConnectionSetup() throws Exception {

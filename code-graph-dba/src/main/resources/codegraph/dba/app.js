@@ -132,8 +132,8 @@ $('browse-add').onclick=()=>{
 function describeRule(policy){
   const scope=policy.scope??{};
   const target=[scope.connectionName||scope.connectionId,scope.database,scope.schema].filter(Boolean).join(' · ');
-  const kind={always_exact:'Always allow (exact statement)',session_exact:'Always allow this session (exact statement)',always_similar:'Always allow similar statements',session_similar:'Similar statements this session'}[policy.action]||policy.action;
-  return {kind,target,what:policy.statement||policy.category||policy.operation?.category||''};
+  const kind={always_exact:'Always allow (exact statement)',session_exact:'Always allow this session (exact statement)',always_similar:'Always allow similar statements',session_similar:'Similar statements this session',session_bypass:'Bypass approvals (every request)'}[policy.action]||policy.action;
+  return {kind,target,what:policy.action==='session_bypass'?'All requests from this agent session':policy.statement||policy.category||policy.operation?.category||''};
 }
 async function loadPermissions(){
   const list=$('permission-list');list.replaceChildren();

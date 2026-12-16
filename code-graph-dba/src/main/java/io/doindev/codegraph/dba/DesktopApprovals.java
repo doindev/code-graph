@@ -195,6 +195,11 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
             persistent.setToolTipText("Always allow this read on this target");
             persistent.addActionListener(e->resolve(r.has("projectId")?"always_binding_read":"always_connection_read",true));actions.add(persistent);
         }
+        if(r.path("bypassAvailable").asBoolean()){
+            JButton bypass=ApprovalStyle.button("Bypass approvals",ApprovalStyle.Kind.SECONDARY);bypass.setName("approval-bypass");
+            bypass.setToolTipText("Approve this request and every other request from this agent session without asking, until the session ends");
+            bypass.getAccessibleContext().setAccessibleDescription(bypass.getToolTipText());bypass.addActionListener(e->resolve(ReusableApprovals.BYPASS,true));actions.add(bypass);
+        }
         actions.add(once);
         decisions.add(actions,BorderLayout.CENTER);
         footer.add(meta,BorderLayout.CENTER);footer.add(decisions,BorderLayout.SOUTH);

@@ -18,6 +18,8 @@ final class ReusableApprovals implements AutoCloseable {
     /** Exact rules match the identical SQL, parameters and target only, so they are safe for any vendor or script. */
     static boolean exact(String action) { return EXACT.equals(action) || SESSION_EXACT.equals(action); }
     static boolean sessionScoped(String action) { return SESSION.equals(action) || SESSION_EXACT.equals(action); }
+    /** Bypass approvals: every request from one MCP session runs without a prompt until it ends or is revoked. */
+    static final String BYPASS = "session_bypass";
     private final Path file;
     private final byte[] key;
     private final LongSupplier clock;
@@ -69,6 +71,34 @@ final class ReusableApprovals implements AutoCloseable {
         if (sessionScoped(action)) { policy.put("session", session); temporary.add(policy); }
         else { ArrayNode next = persistent.deepCopy(); next.add(policy); save(next); persistent = next; }
         return publicPolicy(policy);
+    }
+    /** Turns on Bypass approvals for a live MCP session; idempotent. Never persisted: it ends with the session. */
+    synchronized ObjectNode bypass(String principal, String session) {
+        if (session == null || !sessions.alive(session, principal)) throw new IllegalArgumentException("Bypass approvals needs a live MCP session; use Allow once");
+        reap();
+        for (JsonNode p : temporary) if (bypasses(p, principal, session)) return publicPolicy(p);
+        if (persistent.size() + temporary.size() >= 1024) throw new IllegalArgumentException("Reusable policy limit reached; revoke unused permissions");
+        ObjectNode policy = Profiles.JSON.createObjectNode().put("id", UUID.randomUUID().toString()).put("agentId", principal)
+                .put("identity", AgentAccess.TRUSTED_LOCAL_ID.equals(principal) ? "Trusted local agents" : principal)
+                .put("kind", BYPASS).put("action", BYPASS).put("match", "all").put("lifetime", "mcp_session")
+                .put("enabled", true).put("createdAt", clock.getAsLong()).put("lastUsedAt", 0L).put("session", session);
+        temporary.add(policy);
+        return publicPolicy(policy);
+    }
+    /** The active bypass for this session (marking it used), or null. */
+    synchronized ObjectNode bypassing(String principal, String session) {
+        reap(); if (session == null || !sessions.alive(session, principal)) return null;
+        for (JsonNode p : temporary) if (bypasses(p, principal, session)) { ((ObjectNode)p).put("lastUsedAt", clock.getAsLong()); return publicPolicy(p); }
+        return null;
+    }
+    synchronized void requireBypass(String id, String principal, String session) {
+        reap();
+        for (JsonNode p : temporary) if (p.path("id").asText().equals(id) && bypasses(p, principal, session)) return;
+        throw new SecurityException("Bypass approvals was turned off or its MCP session ended");
+    }
+    private static boolean bypasses(JsonNode p, String principal, String session) {
+        return BYPASS.equals(p.path("kind").asText()) && p.path("enabled").asBoolean() && p.path("agentId").asText().equals(principal)
+                && p.path("session").asText().equals(session);
     }
     synchronized ObjectNode match(String principal, String session, JsonNode request, JsonNode scope, ReusableOperation.Result operation) {
         reap(); if (session == null || !sessions.alive(session, principal)) return null;
