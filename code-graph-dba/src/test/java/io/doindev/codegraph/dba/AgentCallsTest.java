@@ -158,7 +158,7 @@ class AgentCallsTest {
         for (JsonNode c : lastShown.path("allowChoices")) allow.add(c.path("id").asText());
         assertEquals(List.of("once", "exact:session", "exact:always", "similar:session", "similar:always",
                 "select:object:session", "select:schema:session", "select:database:session", "select:connection:session", "select:all:session",
-                "select:object:always", "select:schema:always", "select:database:always", "select:connection:always", "select:custom"), allow, lastShown.toPrettyString());
+                "select:object:always", "select:schema:always", "select:database:always", "select:connection:always", "select:all:always", "select:custom"), allow, lastShown.toPrettyString());
         List<String> modes = new ArrayList<>();
         for (JsonNode c : lastShown.path("modeChoices")) modes.add(c.path("id").asText());
         assertEquals(List.of("mode:default", "mode:assisted:schema:session", "mode:assisted:database:session", "mode:assisted:connection:session", "mode:assisted:session:session",
@@ -182,6 +182,37 @@ class AgentCallsTest {
         decisions.add("reject");
         assertEquals("denied", call("dba_execute", sql("SELECT ID FROM OTHER.T")).path("status").asText());
         assertEquals(before + 1, prompts.get(), "another schema asks");
+    }
+
+    @Test void scriptsOfSelectsAndCteQueriesAreOfferedEverySelectRule() throws Exception {
+        decisions.add("approve_once");
+        assertEquals("ok", call("dba_execute", sql("CREATE TABLE PUBLIC.P(ID INT, NAME VARCHAR(20)); INSERT INTO PUBLIC.P VALUES (1, 'a')")).path("status").asText());
+        // Two SELECTs at once: the prompt offers the SELECT rules, including every connection until revoked.
+        decisions.add("rule:select:all:always");
+        JsonNode script = call("dba_execute", sql("SELECT ID FROM P; SELECT COUNT(*) FROM P"));
+        assertEquals("ok", script.path("status").asText(), script.toPrettyString());
+        List<String> offered = new ArrayList<>();
+        lastShown.path("allowChoices").forEach(c -> { if (c.path("enabled").asBoolean()) offered.add(c.path("id").asText()); });
+        assertTrue(offered.containsAll(List.of("select:schema:session", "select:connection:always", "select:all:session", "select:all:always")), offered.toString());
+        int before = prompts.get();
+        // From now on, scripts of SELECTs and CTE queries with functions run without asking.
+        JsonNode cte = call("dba_execute", sql("WITH t AS (SELECT ID, UPPER(NAME) AS N, ROW_NUMBER() OVER (ORDER BY ID) AS RN FROM P) SELECT N, CAST(ID AS VARCHAR(10)) || '-' || RN FROM t; SELECT CURRENT_DATE FROM P"));
+        assertEquals("allowed_by_rule", cte.path("approval").path("decision").asText(), cte.toPrettyString());
+        assertEquals(before, prompts.get());
+        // Writes still ask.
+        decisions.add("reject");
+        assertEquals("denied", call("dba_execute", sql("DELETE FROM P")).path("status").asText());
+        assertEquals(before + 1, prompts.get());
+    }
+
+    @Test void unverifiedSelectsShowTheSelectRulesDisabledWithTheReason() throws Exception {
+        decisions.add("reject");
+        call("dba_execute", sql("SELECT RAND() FROM INFORMATION_SCHEMA.TABLES"));
+        JsonNode row = null;
+        for (JsonNode c : lastShown.path("allowChoices")) if (c.path("id").asText().equals("select:all:always")) row = c;
+        assertNotNull(row, lastShown.path("allowChoices").toString());
+        assertFalse(row.path("enabled").asBoolean());
+        assertTrue(row.path("reason").asText().contains("RAND"), row.toString());
     }
 
     @Test void assistedRunsVerifiedReadsAndAsksForEverythingElse() throws Exception {

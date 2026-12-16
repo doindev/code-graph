@@ -48,7 +48,7 @@ export function installApprovalUI({api,button,only=null}){
     const grid=el('div',undefined,'approval-menu-grid');grid.style.setProperty('--columns',columns.length);
     grid.append(el('span'));for(const c of columns)grid.append(el('span',c.title,'approval-menu-column'));
     for(const row of rows){
-      if(row.heading){grid.append(el('div',row.heading,'approval-menu-heading'));continue;}
+      if(row.heading){grid.append(el('div',row.heading,'approval-menu-heading'));if(row.note)grid.append(el('div',row.note,'approval-menu-heading-note'));continue;}
       grid.append(el('span',row.label,'approval-menu-label'));
       columns.forEach((c,i)=>{const choice=row.cells[c.key];if(!choice){grid.append(el('span','—','approval-menu-none'));return;}const b=cell(choice,c.short||c.title);b.title=c.title;b.dataset.row=rowIndex;b.dataset.col=i;grid.append(b);});rowIndex++;
     }
@@ -92,13 +92,16 @@ export function installApprovalUI({api,button,only=null}){
   const lifetimeOf=id=>id.endsWith(':always')?'always':'session';
   function allowMenu(choices){
     const rows=[],byKey=new Map(),row=(key,label)=>{if(!byKey.has(key)){const r={label,cells:{}};byKey.set(key,r);rows.push(r);}return byKey.get(key);};
-    let heading=false;const bottom=[];
+    let heading=null;const bottom=[];
     for(const c of choices){
       if(c.id==='select:custom'){bottom.push(c);continue;}
       const key=c.id.replace(/:(session|always)$/,'');
-      if(key.startsWith('select:')&&!heading){rows.push({heading:'All SELECT statements'});heading=true;}
+      if(key.startsWith('select:')&&!heading){heading={heading:'All SELECT statements'};rows.push(heading);}
       row(key,c.group==='exact'||c.group==='similar'?c.label.split(' · ')[0]:c.label).cells[lifetimeOf(c.id)]=c;
     }
+    // When no SELECT rule can be used for this request, say why under the heading (each row repeats it on focus).
+    const selects=choices.filter(c=>c.id.startsWith('select:')&&c.id!=='select:custom');
+    if(heading&&selects.length&&selects.every(c=>!c.enabled)&&new Set(selects.map(c=>c.reason)).size===1)heading.note=selects[0].reason;
     return {rows,bottom,columns:[{key:'session',title:'This session'},{key:'always',title:'Until revoked'}]};
   }
   function modeMenu(choices){
@@ -121,23 +124,41 @@ export function installApprovalUI({api,button,only=null}){
     const h=el('h3');h.append(lucide(request.type?.startsWith('connection_')?'plug':'terminal'),document.createTextNode(kindName(request.type||'live_sql')));
     if(request.currentMode&&request.currentMode.mode!=='default'){const chip=el('span',request.currentMode.label,'approval-mode-chip mode-'+request.currentMode.mode);chip.title='This agent session’s approval mode for this target';h.append(chip);}
     row.append(h);
-    row.append(el('p','Agent: '+(request.agentName||request.agentId)+' · '+request.state),el('p',request.purpose||''),el('p',[request.repositoryName,request.project,request.environment,request.role,request.connectionName,request.database,request.schema].filter(Boolean).join(' · ')));
-    if(request.environment){const environment=el('p','Environment: '+request.environment.toUpperCase(),'approval-environment');environment.dataset.environment=request.environment;row.append(environment);}
-    if(request.operation)row.append(el('p','Category: '+request.operation.category+' · '+request.operation.reason),el('p',request.operation.limitations||''));
+    // Summary first: where it runs, who asks and why it needs you; then the SQL; then the fine print, folded.
+    const where=el('p',undefined,'approval-target');
+    if(request.environment){const environment=el('span',request.environment.toUpperCase(),'approval-environment');environment.dataset.environment=request.environment;where.append(environment);}
+    where.append(document.createTextNode([request.connectionName,request.database,request.schema!==request.database?request.schema:null].filter(Boolean).join(' · ')||'—'));
+    const context=[request.repositoryName,request.project,request.role].filter(Boolean).join(' · ');
+    if(context)where.append(el('span',context,'approval-context'));
+    row.append(where);
+    const who=el('p',undefined,'approval-agent');who.append(el('strong',request.agentName||request.agentId||'Agent'));
+    if(request.purpose)who.append(document.createTextNode(' — '+request.purpose));
+    if(request.state!=='awaiting_approval')who.append(document.createTextNode(' · '+request.state));
+    row.append(who);
     if(request.reviewReason)row.append(el('p','Why this asks: '+request.reviewReason,'approval-review-reason'));
     if(request.safety)row.append(el('p','Statement check: '+({read:'verified read',change:'not a verified read',unknown:'could not be verified'}[request.safety.kind]||request.safety.kind)+(request.safety.reason&&request.safety.reason.toLowerCase()!=='verified read'?' — '+request.safety.reason:''),'approval-safety '+request.safety.kind));
-    if(request.permissionScope)row.append(json('Exact reusable scope',request.permissionScope),el('p',request.identityNotice||''),el('p','Allow once ▾: rules for this exact statement, similar statements or (for SELECTs) all SELECT statements at the level you pick, for this session or until revoked in /dba → Permissions. The approval mode on the left applies to this whole agent session.'));
-    for(const key of ['target','before','after'])if(request[key])row.append(json(key==='target'?'Exact target':key==='before'?'Current configuration':'Proposed configuration',request[key]));
+    if(request.sql){
+      const sql=el('pre',request.sql,'approval-sql');sql.setAttribute('aria-label','SQL awaiting approval');row.append(sql);
+      const parameters=request.parameters;if(parameters&&(Array.isArray(parameters)?parameters.length:Object.keys(parameters).length))row.append(json('Parameters',parameters));
+    }
     if(Array.isArray(request.statementCoverage)&&request.statementCoverage.length>1){
       const coverage=el('ol',undefined,'statement-coverage');coverage.setAttribute('aria-label','Statements in this script');
       for(const unit of request.statementCoverage){const li=el('li');const badge=el('span',unit.allowed?'Already allowed':'Needs approval','coverage-badge '+(unit.allowed?'allowed':'pending'));if(unit.rule)badge.title=unit.rule;li.append(badge,document.createTextNode(' '+unit.sql));coverage.append(li);}
-      row.append(el('p','Statements in this script:'),coverage);
+      row.append(el('p','Statements in this script:','approval-coverage-heading'),coverage);
     }
-    if(request.sql){const sql=el('pre',request.sql,'approval-sql');sql.setAttribute('aria-label','SQL awaiting approval');row.append(sql,json('Parameters',request.parameters),el('p',request.scopeNotice||''),el('p',request.transactionNotice||''));}
+    // Connection proposals: the configuration change is the substance of the request, so it stays visible.
+    for(const key of ['before','after'])if(request[key])row.append(json(key==='before'?'Current configuration':'Proposed configuration',request[key]));
     if(request.job)row.append(json('Ephemeral test / execution status',request.job));
+    const technical=el('details',undefined,'approval-technical');technical.append(el('summary','Technical details'));
+    if(request.operation)technical.append(el('p','Category: '+request.operation.category+' · '+request.operation.reason),el('p',request.operation.limitations||''));
+    if(request.permissionScope)technical.append(json('Exact reusable scope',request.permissionScope),el('p',request.identityNotice||''),el('p','Allow once ▾: rules for this exact statement, similar statements or (for SELECTs) all SELECT statements at the level you pick, for this session or until revoked in /dba → Permissions. The approval mode on the left applies to this whole agent session.'));
+    if(request.target)technical.append(json('Exact target',request.target));
+    for(const notice of [request.scopeNotice,request.transactionNotice])if(notice)technical.append(el('p',notice));
+    if(technical.children.length>1)row.append(technical);
     if(request.state!=='awaiting_approval'){list.append(row);return;}
-    const expires=el('p');expires.dataset.expires=request.expiresAt;row.append(expires);
-    row.append(el('p','Choosing an approval action confirms the exact request, target, and displayed risks.'));
+    const expires=el('span');expires.dataset.expires=request.expiresAt;
+    const note=el('p',undefined,'approval-fineprint');note.append(expires,document.createTextNode(' · Choosing an approval action confirms the exact request, target, and displayed risks.'));
+    row.append(note);
     const actions=el('div',undefined,'approval-actions');
     // The explicit approval click is the acknowledgement; rendering or dismissing is not.
     const done=async outcome=>{render(outcome);client.leases.delete(request.id);client.active=null;active=null;await refresh();await present();};

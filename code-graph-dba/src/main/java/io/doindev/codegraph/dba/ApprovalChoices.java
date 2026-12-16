@@ -22,6 +22,13 @@ final class ApprovalChoices {
         return out;
     }
     static ArrayNode allow(ReusableOperation.Result op, boolean live, ReadQueries.Analysis read, JsonNode scope, String connectionName, boolean prod, boolean verifiedRead) {
+        return allow(op, live, read, scope, connectionName, prod, verifiedRead, null);
+    }
+    /**
+     * {@code notVerified}: why a statement (or script) made only of SELECTs could not be verified as a read. The
+     * "All SELECT statements" rows are then still listed, disabled, with that reason, so the user can see why.
+     */
+    static ArrayNode allow(ReusableOperation.Result op, boolean live, ReadQueries.Analysis read, JsonNode scope, String connectionName, boolean prod, boolean verifiedRead, String notVerified) {
         ArrayNode out = Profiles.JSON.createArrayNode();
         out.addObject().put("id", ONCE).put("group", "once").put("label", "Allow once").put("detail", "Run this request once").put("enabled", true).put("reason", "").put("lifetime", "once");
         String session = live ? "" : "Needs a live agent session";
@@ -33,8 +40,20 @@ final class ApprovalChoices {
         String similarReason = !live ? session : op.eligible() ? "" : op.reason();
         rule(out, "similar:session", "similar", "Similar statements (" + category + ") · this session", "The same kind of statement on " + target + ", until this agent session ends", live && op.eligible(), similarReason, ReusableApprovals.SESSION, "mcp_session", confirm);
         rule(out, "similar:always", "similar", "Similar statements (" + category + ") · always", "The same kind of statement on " + target + ", until you revoke it", live && op.eligible(), similarReason, ReusableApprovals.SIMILAR, "until_revoked", confirm);
-        if (read == null) return out;
         String connectionId = scope.path("connectionId").asText();
+        if (read == null) {
+            if (notVerified == null || notVerified.isBlank()) return out;
+            String why = "Not a verified read: " + notVerified;
+            for (String suffix : List.of("session", "always")) {
+                String group = suffix.equals("session") ? "select_session" : "select_always", lifetime = suffix.equals("session") ? "mcp_session" : "until_revoked";
+                ArrayNode none = Profiles.JSON.createArrayNode();
+                if (!scope.path("schema").asText().isEmpty()) select(out, "select:schema:" + suffix, group, "This schema (" + scope.path("database").asText() + " · " + scope.path("schema").asText() + ")", "", none, lifetime, false, why);
+                if (!scope.path("database").asText().isEmpty()) select(out, "select:database:" + suffix, group, "This database (" + scope.path("database").asText() + ")", "", none, lifetime, false, why);
+                select(out, "select:connection:" + suffix, group, "This connection (" + connectionName + ")", "", none, lifetime, false, why);
+                select(out, "select:all:" + suffix, group, "Every connection", "", none, lifetime, false, why);
+            }
+            return out;
+        }
         List<ReadQueries.Relation> relations = read.relations().isEmpty()
                 ? List.of(new ReadQueries.Relation(scope.path("database").asText(), scope.path("schema").asText(), "")) : read.relations();
         for (String lifetime : List.of("mcp_session", "until_revoked")) {
@@ -54,10 +73,8 @@ final class ApprovalChoices {
             if (!databases.isEmpty()) select(out, "select:database:" + suffix, group, (databases.size() == 1 ? "This database (" : "These databases (") + names(databaseNames) + ")", "Any SELECT in " + (databases.size() == 1 ? "this database" : "these databases") + " on " + connectionName + ", " + when, databases, lifetime, live, session);
             ArrayNode connection = Profiles.JSON.createArrayNode(); connection.addObject().put("connectionId", connectionId).put("level", "connection");
             select(out, "select:connection:" + suffix, group, "This connection (" + connectionName + ")", "Any SELECT on " + connectionName + ", " + when, connection, lifetime, live, session);
-            if (lifetime.equals("mcp_session")) {
-                ArrayNode all = Profiles.JSON.createArrayNode(); all.addObject().put("level", "all");
-                select(out, "select:all:session", group, "Every connection", "Any SELECT on any connection with verified reads, until this agent session ends", all, lifetime, live, session);
-            }
+            ArrayNode all = Profiles.JSON.createArrayNode(); all.addObject().put("level", "all");
+            select(out, "select:all:" + suffix, group, "Every connection", "Any verified SELECT on any connection, including ones added later, " + when, all, lifetime, live, session);
         }
         out.addObject().put("id", CUSTOM).put("group", "custom").put("label", "Choose tables…").put("detail", "Pick exactly which tables, schemas or databases SELECTs may read").put("enabled", live).put("reason", session).put("lifetime", "custom");
         return out;

@@ -28,9 +28,8 @@ final class ReadPermissions {
         for(JsonNode s:selectors){
             fields(s,Set.of("connectionId","level","database","schema","object"));
             if(s.path("level").asText().equals("all")){
-                // Every connection with verified reads, for this session only.
+                // Every connection with verified reads (including connections added later), for this session or until revoked.
                 if(s.size()!=1)throw new IllegalArgumentException("Every-connection scope takes no other fields");
-                if(!lifetime.equals("mcp_session"))throw new IllegalArgumentException("SELECTs on every connection last for this session only");
                 ObjectNode v=Profiles.JSON.createObjectNode().put("level","all");if(!unique.add(v.toString()))throw new IllegalArgumentException("Duplicate permission target");checked.add(v);continue;
             }
             String connection=Profiles.text(s,"connectionId",36),level=Profiles.text(s,"level",20);ObjectNode profile=profiles.get(connection);
