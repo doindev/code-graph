@@ -191,7 +191,8 @@ final class QueryJobs implements AutoCloseable {
         if(request.has("planSql"))return approvedPlan(principal,request,validate,completed);
         String id=request.path("connectionId").asText();
         return local("agent:"+principal,id,job->{
-            if(request.has("readPermissionProof"))job.accessCheck=validate;
+            boolean checkedRead=request.has("readPermissionProof")||request.path("readVerified").asBoolean();
+            if(checkedRead)job.accessCheck=validate;
             validate.run();boolean attempted=false,committing=false;Connection c=null;
             Connections.Target target=null;
             try{JsonNode scoped=request.has("reusableScope")?request.path("reusableScope"):request;target=connections.target(id,scoped.path("database").asText());
@@ -203,15 +204,24 @@ final class QueryJobs implements AutoCloseable {
                     verifyReusableTarget(c,scoped,job);
                 }
                 if(verifiedRead&&scoped.path("vendor").asText().equals("oracle")){if(!request.has("reusableScope"))OracleReads.verifyTarget(job,c,scoped);}
+                else if(verifiedRead&&checkedRead&&c.getMetaData().getDatabaseProductName().equalsIgnoreCase("h2")){
+                    // H2 has no read-only transactions: the statement runs only against verified base tables (checked
+                    // below) inside a transaction that is always rolled back.
+                    if(!transactions)throw new IllegalArgumentException("This driver has no transactions to roll back; request one-time review instead");
+                }
                 else if(verifiedRead){String product=c.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);if(!product.contains("postgresql")&&!product.equals("h2")&&!product.contains("mysql")&&!product.contains("mariadb"))throw new IllegalArgumentException("This driver has no verified read-only session implementation; request one-time review instead");try{c.setReadOnly(true);}catch(SQLException e){throw new IllegalArgumentException("The driver could not establish a verified read-only session");}if(!c.isReadOnly())throw new IllegalArgumentException("The driver did not confirm read-only session mode");}
                 else if(transactions)try{c.setReadOnly(false);}catch(SQLFeatureNotSupportedException ignored){}if(transactions)c.setAutoCommit(autoCommit);
-                if(request.path("reusableRead").asBoolean())try(Statement st=c.createStatement()){
+                boolean h2=c.getMetaData().getDatabaseProductName().equalsIgnoreCase("h2");
+                if(request.path("reusableRead").asBoolean()&&!h2)try(Statement st=c.createStatement()){
                     // Do not rely on JDBC's advisory flag or configurable readOnlyPropagatesToServer.
                     job.statement=st;st.setQueryTimeout(job.remainingSeconds());st.execute("SET TRANSACTION READ ONLY");
                 }finally{job.statement=null;}
                 if(c.getMetaData().getDatabaseProductName().equalsIgnoreCase("PostgreSQL"))try(Statement st=c.createStatement()){st.execute((autoCommit?"SET ":"SET LOCAL ")+"statement_timeout = "+config.timeoutSeconds()*1000);st.execute((autoCommit?"SET ":"SET LOCAL ")+"lock_timeout = 3000");}
                 validate.run();if(job.cancelled||!alive.test(job.owner))throw new CancellationException();
-                if(request.has("readPermissionProof")){verifyReadReferences(c,request,job);if(scoped.path("vendor").asText().equals("postgresql"))try(Statement safePath=c.createStatement()){safePath.execute("SET LOCAL search_path = pg_catalog");}}else if(request.has("reusableScope"))verifyReusableReferences(c,request,job);
+                if(checkedRead){verifyReadReferences(c,request,job);if(h2)verifyBaseTables(c,request,job);
+                    // A lone PostgreSQL SHOW reads no relation; it must report the session's real settings.
+                    if(scoped.path("vendor").asText().equals("postgresql")&&(!request.path("readRelations").isEmpty()||request.path("readFunctions").asBoolean()))try(Statement safePath=c.createStatement()){safePath.execute("SET LOCAL search_path = pg_catalog");}}
+                else if(request.has("reusableScope"))verifyReusableReferences(c,request,job);
                 validate.run();if(job.cancelled||!alive.test(job.owner))throw new CancellationException();
                 ObjectNode result=Profiles.JSON.createObjectNode();ArrayNode results=result.putArray("results");long affected=0;int remaining=job.rowLimit;
                 JsonNode parameters=request.path("parameters");List<SqlScript.Unit> units=agentUnits(job,c,request,parameters.size());result.put("statementCount",units.size());int parameterOffset=0,count=0;
@@ -232,7 +242,9 @@ final class QueryJobs implements AutoCloseable {
                 }
                 parameterOffset+=unit.parameters();
                 }
-                validate.run();if(job.cancelled||!alive.test(job.owner))throw new CancellationException();committing=true;if(transactions&&!autoCommit)c.commit();
+                validate.run();if(job.cancelled||!alive.test(job.owner))throw new CancellationException();committing=true;
+                // A verified read never commits: whatever it might have touched is rolled back.
+                if(transactions&&!autoCommit){if(checkedRead)c.rollback();else c.commit();}
                 job.outcome=autoCommit?"auto_commit_completed":"commit_acknowledged";return result.put("affectedRows",affected).put("outcome",job.outcome);
             }catch(Exception e){job.outcome=!attempted?"not_started":committing?"unknown":"partial_or_unknown";if(c!=null&&!committing)try{if(!c.isClosed()&&!c.getAutoCommit()){c.rollback();job.outcome="rollback_requested";}}catch(SQLException ignored){}throw e;
             }finally{job.statement=null;try{if(target!=null)target.close();}finally{/* Completion runs in the job wrapper, including pre-execution cancellation. */}}
@@ -273,6 +285,26 @@ final class QueryJobs implements AutoCloseable {
             if(request.path("readFunctions").asBoolean())try(PreparedStatement check=c.prepareStatement("SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE a.attrelid=pg_catalog.to_regclass(?) AND a.attnum>0 AND NOT a.attisdropped AND n.nspname<>'pg_catalog'")){
                 check.setQueryTimeout(3);check.setString(1,quoted);try(ResultSet rows=check.executeQuery()){if(rows.next())throw new IllegalArgumentException("Custom column types require one-time review when invoking built-in functions");}
             }
+        }
+    }
+    /** Prefix of a verified read's failure that the user should review instead (the agent call re-submits it as a prompt). */
+    static final String REVIEW_PREFIX="Needs review: ";
+    /** Engines without read-only transactions: every relation must be a base table (views and linked tables can run code). */
+    private static void verifyBaseTables(Connection c,JsonNode request,Job job)throws SQLException{
+        for(JsonNode relation:request.path("readRelations")){
+            if(job.cancelled)throw new CancellationException();
+            String database=relation.path("database").asText(),schema=relation.path("schema").asText(),object=relation.path("object").asText();
+            if(object.isEmpty())continue;
+            boolean found=false;
+            try(ResultSet rows=c.getMetaData().getTables(database,schema,object,null)){
+                while(rows.next()){
+                    if(!object.equals(rows.getString("TABLE_NAME"))||!schema.equals(rows.getString("TABLE_SCHEM")))continue;
+                    String type=Objects.toString(rows.getString("TABLE_TYPE"),"").toUpperCase(Locale.ROOT);
+                    if(!Set.of("TABLE","BASE TABLE","SYSTEM TABLE").contains(type))throw new IllegalArgumentException(REVIEW_PREFIX+schema+"."+object+" is a "+type.toLowerCase(Locale.ROOT)+"; on this engine only base tables are read without review");
+                    found=true;
+                }
+            }
+            if(!found)throw new IllegalArgumentException(REVIEW_PREFIX+schema+"."+object+" was not found as a base table in the approved scope");
         }
     }
     private static void verifyReusableReferences(Connection c,JsonNode request,Job job)throws SQLException{

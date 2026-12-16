@@ -91,13 +91,14 @@ public final class DbaRuntime implements AutoCloseable {
         authorization.sessions(approvals.reusable.sessions);
         agentRequests.sessions(approvals.reusable.sessions);
         agentRequests.nativeOperations(nativeOperations);
-        agentRequests.bypasses(approvals.reusable);
+        agentRequests.modes(approvals.modes);
         broker=resources.own("approval broker",ShutdownResources.STOP,new ApprovalBroker(config.yolo()?"none":config.approvalMode(),ui,new ApprovalBroker.Requests(){
             public JsonNode list(){return approvalList();}
             public JsonNode decide(String reviewer,String id,String action,boolean acknowledged,JsonNode options){
-                JsonNode outcome=agentRequests.has(id)?agentRequests.decide(reviewer,id,action,acknowledged,options):approvals.decide(reviewer,id,action,acknowledged,options);
-                // Bypass approvals covers the session's other waiting requests too, not just the one on screen.
-                if(ReusableApprovals.BYPASS.equals(action)){approvals.applyBypass();agentRequests.applyBypass();}
+                boolean agentRequest=agentRequests.has(id);
+                JsonNode outcome=agentRequest?agentRequests.decide(reviewer,id,action,acknowledged,options):approvals.decide(reviewer,id,action,acknowledged,options);
+                // A mode change covers the session's other waiting requests too, and maybe the one on screen.
+                if("mode".equals(action)){approvals.applyModes();agentRequests.applyModes();outcome=agentRequest?agentRequests.view(id):approvals.view(id);}
                 return outcome;
             }
         },desktop,this::ownerAlive));
@@ -161,11 +162,19 @@ public final class DbaRuntime implements AutoCloseable {
                     if(method.equals("GET")){json(x,200,job.json());return;}
                     if(method.equals("DELETE")){jobs.cancel(job);jobs.remove(session.id(),jobId);json(x,200,Map.of("released",true));return;}
                 }
+                if(operation.equals("mode")&&method.equals("POST")){JsonNode b=body(x);ReadPermissions.fields(b,Set.of("choice","confirmed"));json(x,200,broker.decide(session.id(),tab,id,lease,"mode",true,b));return;}
                 if(operation.isEmpty()&&method.equals("POST")){JsonNode b=body(x);String action=b.has("action")?Profiles.text(b,"action",40):b.path("approved").asBoolean()?"approve_once":"reject";json(x,200,broker.decide(session.id(),tab,id,lease,action,b.path("acknowledged").asBoolean(),b));return;}
                 throw new IllegalArgumentException("Unsupported approval operation");
             }
             if(path.equals("/api/dba/permissions/targets")&&method.equals("POST")){
                 JsonNode input=body(x);json(x,200,permissionTargets(session.id(),"",input));return;
+            }
+            if(path.startsWith("/api/dba/agents/")&&path.endsWith("/sessions")&&method.equals("GET")){
+                String id=path.substring("/api/dba/agents/".length(),path.length()-"/sessions".length());agents.agent(id);json(x,200,sessionsView(id));return;
+            }
+            if(path.equals("/api/dba/approval-modes/confirmation")&&method.equals("POST")){json(x,200,modeConfirmation(body(x)));return;}
+            if(path.matches("/api/dba/agents/[^/]+/sessions/[0-9a-f]{12}/mode")&&method.equals("POST")){
+                String[] parts=path.substring("/api/dba/agents/".length()).split("/");agents.agent(parts[0]);json(x,200,setSessionMode(parts[0],parts[2],body(x)));return;
             }
             if(path.startsWith("/api/dba/agents/")&&path.endsWith("/read-sessions")&&method.equals("GET")){
                 String id=path.substring("/api/dba/agents/".length(),path.length()-"/read-sessions".length());agents.agent(id);json(x,200,approvals.reusable.sessions.list(id));return;
@@ -262,7 +271,7 @@ public final class DbaRuntime implements AutoCloseable {
         finally{x.close();}
     }
     private static String optional(JsonNode n,String key){return n.hasNonNull(key)?n.get(key).asText():null;}
-    private ObjectNode settings(){ObjectNode n=jobs.telemetry().put("approvalMode",config.approvalMode()).put("approvalsEnabled",approvalsEnabled()).put("uiRows",config.uiRows()).put("agentRows",Math.min(100,config.agentRows())).put("timeoutSeconds",config.timeoutSeconds()).put("decisionTimeoutSeconds",config.decisionTimeoutSeconds()).put("approvalTimeoutSeconds",approvalSettings.timeoutSeconds()).put("approvalSettingsWarning",approvalSettings.warning()).put("mcpSessionIdleTimeoutMinutes",mcpSessionSettings.idleTimeoutMinutes()).put("mcpSessionSettingsWarning",mcpSessionSettings.warning()).put("pools",connections.count()).put("agentToolsEnabled",true).put("maxSqlBytes",DbaLimits.maxSqlBytes()).put("runtimeSettingsWarning",runtimeSettings.warning());n.set("overriddenByStartupFlags",Profiles.JSON.valueToTree(runtimeSettings.overridden(config)));n.set("nativeClients",nativeOperations.telemetry());return authorization.describe(n).put("reviewAvailable",broker.enabled());}
+    private ObjectNode settings(){ObjectNode n=jobs.telemetry().put("approvalMode",config.approvalMode()).put("approvalsEnabled",approvalsEnabled()).put("uiRows",config.uiRows()).put("agentRows",Math.min(100,config.agentRows())).put("timeoutSeconds",config.timeoutSeconds()).put("decisionTimeoutSeconds",config.decisionTimeoutSeconds()).put("approvalTimeoutSeconds",approvalSettings.timeoutSeconds()).put("approvalSettingsWarning",approvalSettings.warning()).put("mcpSessionIdleTimeoutMinutes",mcpSessionSettings.idleTimeoutMinutes()).put("mcpSessionSettingsWarning",mcpSessionSettings.warning()).put("pools",connections.count()).put("agentToolsEnabled",true).put("maxSqlBytes",DbaLimits.maxSqlBytes()).put("runtimeSettingsWarning",runtimeSettings.warning()).put("fullAccessSessions",approvals.modes.fullAccessSessions());n.set("overriddenByStartupFlags",Profiles.JSON.valueToTree(runtimeSettings.overridden(config)));n.set("nativeClients",nativeOperations.telemetry());return authorization.describe(n).put("reviewAvailable",broker.enabled());}
     public String authenticateAgent(String token){return agents.authenticate(token);}
     /** Only loopback-validated HTTP and local stdio transports may establish this identity. */
     public String trustedLocalAgent(){return agents.trustedLocal();}
@@ -279,11 +288,43 @@ public final class DbaRuntime implements AutoCloseable {
     }
     /** Remembered rules (the Permissions page's source), for tests in this package. */
     ReusableApprovals reusableApprovals(){return approvals.reusable;}
+    /** Each live MCP session of an agent: label, client, start, expiry and its session approval modes (no session ids). */
+    private ArrayNode sessionsView(String principal){
+        ArrayNode out=approvals.reusable.sessions.list(principal);
+        for(JsonNode row:out){String id=approvals.reusable.sessions.resolve(principal,row.path("label").asText());((ObjectNode)row).set("modes",approvals.modes.sessionGrants(principal,id));}
+        return out;
+    }
+    /** /dba "Change mode" for a session: Default removes the session's modes; Assisted/Full set one at a chosen level. */
+    private JsonNode setSessionMode(String principal,String label,JsonNode input){
+        ReadPermissions.fields(input,Set.of("mode","level","connectionId","database","schema","lifetime","confirmed"));
+        String session=approvals.reusable.sessions.resolve(principal,label),mode=Profiles.text(input,"mode",16);
+        if(mode.equals(ApprovalModes.DEFAULT)){
+            if(input.has("connectionId")){ObjectNode target=Profiles.JSON.createObjectNode().put("connectionId",Profiles.text(input,"connectionId",36));profiles.get(target.path("connectionId").asText());
+                for(String key:List.of("database","schema"))if(!input.path(key).asText("").isBlank())target.put(key,Profiles.text(input,key,128));approvals.modes.set(principal,session,mode,"","",target,"",false);}
+            else approvals.modes.clearSession(principal,session);
+        }else{
+            String level=Profiles.text(input,"level",16);ObjectNode target=Profiles.JSON.createObjectNode();String name="";
+            if(!level.equals(ApprovalModes.SESSION)){String connection=Profiles.text(input,"connectionId",36);ObjectNode p=profiles.get(connection);name=p.path("name").asText();target.put("connectionId",connection);
+                if(!level.equals(ApprovalModes.CONNECTION))target.put("database",Profiles.text(input,"database",128));if(level.equals(ApprovalModes.SCHEMA))target.put("schema",Profiles.text(input,"schema",128));}
+            approvals.modes.set(principal,session,mode,level,input.path("lifetime").asText(ApprovalModes.SESSION_ONLY),target,name,input.path("confirmed").asBoolean(false));
+        }
+        approvals.reusable.auditUse("approval_mode:"+label,principal,"human_set_approval_mode_"+mode);
+        approvals.applyModes();agentRequests.applyModes();
+        ObjectNode out=Profiles.JSON.createObjectNode();out.set("sessions",sessionsView(principal));return out;
+    }
+    /** The server-built confirmation text for a /dba mode change, so the page never words a PROD warning itself. */
+    private ObjectNode modeConfirmation(JsonNode input){
+        String mode=input.path("mode").asText(),level=input.path("level").asText();ObjectNode target=Profiles.JSON.createObjectNode();String name="";
+        if(input.has("connectionId")){ObjectNode p=profiles.get(Profiles.text(input,"connectionId",36));name=p.path("name").asText();target.put("connectionId",p.path("id").asText());for(String key:List.of("database","schema"))if(!input.path(key).asText("").isBlank())target.put(key,input.path(key).asText());}
+        return Profiles.JSON.createObjectNode().put("confirm",approvals.modes.confirmation(mode,level,target,name));
+    }
     private ObjectNode permissions(String principal){ObjectNode out=agents.permissions(principal);out.set("reusablePolicies",approvals.reusable.list(principal));return authorization.describe(out);}
     /** Read by HTTP transports for new sessions and activity renewals; in-flight leases stay protected. */
     public long mcpSessionIdleTimeoutMillis(){return mcpSessionSettings.idleTimeoutMillis();}
     /** Only trusted transports register the logical SDK session, never tool arguments. */
     public void registerMcpSession(String id,String principal,long expires){if(!agentAlive(principal))throw new SecurityException("Agent revoked");approvals.reusable.sessions.register(id,principal,expires);}
+    /** Records the MCP client's self-reported name and version for the /dba Sessions panel (display only). */
+    public void describeMcpSession(String id,String client,String version){if(id!=null)approvals.reusable.sessions.describe(id,client,version);}
     public void endMcpSession(String id){approvals.sessionEnded(id);agentRequests.sessionEnded(id);}
     /** The agent tool surface: blocking request/response calls, no job ids, polling or release. */
     public static final List<String> AGENT_TOOLS=List.of("dba_list_connections","dba_execute","dba_describe","dba_explain","dba_native_command","dba_test_connection");
@@ -380,6 +421,15 @@ public final class DbaRuntime implements AutoCloseable {
                 else report.report("Waiting for the user's decision in the approval prompt",0);
                 JsonNode done=c.await(()->approvals.get(principal,requestId),()->approvals.cancel(principal,requestId),alive,report);
                 c.release(owner,done.path("jobId").asText(""));
+                String review=done.path("job").path("error").asText("");
+                if(operation.equals("dba_execute")&&done.path("state").asText().equals("failed")&&review.startsWith(QueryJobs.REVIEW_PREFIX)){
+                    // Allowed as a read, but the engine can't run it read-only (an H2 view): the user decides instead.
+                    input.put("requestId",UUID.randomUUID().toString());
+                    JsonNode again=c.admitted(()->broker.decorate(approvals.requestReview(principal,mcpSession,input,review.substring(QueryJobs.REVIEW_PREFIX.length()))));
+                    String againId=again.path("approvalId").asText();report.report("Waiting for the user's decision in the approval prompt",0);
+                    done=c.await(()->approvals.get(principal,againId),()->approvals.cancel(principal,againId),alive,report);
+                    c.release(owner,done.path("jobId").asText(""));
+                }
                 ObjectNode out=AgentCalls.response(target,done,c.now()-started);
                 return out;
             }

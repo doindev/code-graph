@@ -16,6 +16,7 @@
     <button data-section="settings">Settings</button>
   </nav>
   <span id="yolo-warning" class="yolo" role="status" hidden>YOLO: agent requests run without approval</span>
+  <button id="full-access-warning" class="full-access" title="An agent session can run anything without asking. Open Permissions → Sessions to change it." hidden>Full Access on</button>
   <button id="agent-approvals" title="Pending agent requests">Approvals</button>
   </div>
 </header>
@@ -28,12 +29,12 @@
     <section id="unassigned" hidden><h2>Connections without a repository</h2><p class="muted">Agents cannot use these until they are assigned to a repository and environment.</p><div id="unassigned-list"></div></section>
   </section>
   <section id="permissions" class="page" hidden>
-    <div class="page-head"><h1>Permissions</h1><button id="refresh-permissions">Refresh</button></div>
-    <p class="muted">Rules created with “Always allow” apply to every local agent until revoked. “Always allow this session” rules end when that agent session ends.</p>
+    <div class="page-head"><h1>Permissions</h1><div class="head-tools"><label class="inline">Connection <select id="permission-connection"><option value="">All connections</option></select></label><button type="button" id="refresh-permissions" class="icon-button" title="Refresh" aria-label="Refresh permissions"></button></div></div>
+    <p class="muted">Every agent session starts with Default Approvals: anything not already allowed asks. Each session’s approval mode (Assisted Approvals or Full Access) is listed under Sessions, where you can change it. Rules chosen as “always” apply to every local agent until revoked; “this session” rules end with the agent session.</p>
     <div id="permission-list"></div>
   </section>
   <section id="activity" class="page" hidden>
-    <div class="page-head"><h1>Activity</h1><div class="tabs" role="tablist"><button id="activity-calls" role="tab" aria-selected="true">All requests</button><button id="activity-failures" role="tab" aria-selected="false">Failures</button></div></div>
+    <div class="page-head"><h1>Activity</h1><div class="head-tools"><div class="tabs" role="tablist"><button id="activity-calls" role="tab" aria-selected="true">All requests</button><button id="activity-failures" role="tab" aria-selected="false">Failures</button></div><button type="button" id="refresh-activity" class="icon-button" title="Refresh" aria-label="Refresh agent requests"></button></div></div>
     <form id="activity-filter" class="filters">
       <label>Repository<select name="repository"><option value="">All</option></select></label>
       <label>Tool<input name="tool" placeholder="e.g. dba_execute"></label>

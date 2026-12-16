@@ -23,7 +23,8 @@ public final class DbaMcpTools {
     static final String WRITES = "Connections are not read-only to you: SELECT, INSERT/UPDATE/DELETE, DDL and multi-statement scripts may all be submitted. "
             + "Anything the user has not already allowed opens an approval prompt for the user and this call waits for their decision, then returns the result. "
             + "Never assume you lack write access; submit the statement and let the user decide. If the result is denied or approval_timeout, do not resubmit; ask the user in chat. "
-            + "Each connection's writes field is allowed_with_approval unless the user blocked writes (blocked_by_user).";
+            + "Each connection's writes field is allowed_with_approval unless the user blocked writes (blocked_by_user). "
+            + "A request runs without a prompt when one of the user's rules allows it (approval.decision allowed_by_rule) or the user relaxed this session's approval mode (allowed_by_mode: Assisted runs verified reads, Full Access runs anything); only the user can change the mode.";
     /** For tools that only read: their readOnlyHint describes the tool, never the connection. */
     static final String TOOL_ONLY_READS = " This tool itself only reads; that says nothing about the connection, which is not read-only: submit writes with dba_execute.";
 
@@ -124,6 +125,11 @@ public final class DbaMcpTools {
         AgentTool(DbaRuntime runtime, Supplier<String> stdio, ToolSpec spec) { this(runtime, stdio, spec, false); }
         AgentTool(DbaRuntime runtime, Supplier<String> stdio, ToolSpec spec, boolean blocking) { this.runtime = runtime; this.stdio = stdio; this.spec = spec; this.blocking = blocking; }
         void endSession() { if (runtime != null && stdioSession != null) runtime.endMcpSession(stdioSession); }
+        /** Records the client's self-reported name and version for this tool's MCP session (display only). */
+        void describeClient(String transportSession, String name, String version) {
+            String session = stdio != null ? stdioSession : transportSession;
+            if (runtime != null && session != null && !session.isBlank()) runtime.describeMcpSession(session, name, version);
+        }
         public ToolSpec spec() { return spec; }
         public ToolResponse call(JsonNode args) { return execute(null, null, args, null); }
         ToolResponse execute(String transportPrincipal, JsonNode args) { return execute(transportPrincipal, null, args, null); }

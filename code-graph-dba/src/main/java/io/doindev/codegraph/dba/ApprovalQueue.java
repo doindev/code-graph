@@ -15,6 +15,7 @@ final class ApprovalQueue implements AutoCloseable {
     private final Profiles profiles;private final AgentAccess agents;private final QueryJobs jobs;
     final ReusableApprovals reusable;
     final ReadPermissions reads;
+    final ApprovalModes modes;
     private final RequestLedger ledger=new RequestLedger();
     private final Map<String,Request> requests=new LinkedHashMap<>();private final LongSupplier clock;private final Path audit;
     private java.util.function.Consumer<String> onPending=id->{};
@@ -22,13 +23,13 @@ final class ApprovalQueue implements AutoCloseable {
     private IntSupplier otherCount=()->0;
     static final class Request{
         final ObjectNode value;final String principal;final AutoCloseable hold;String state="awaiting_approval",jobId="";boolean released,admitted;
-        String mcpSession,policyId,bypassId; ObjectNode bypassTarget; boolean bypassCovers; ReadQueries.Analysis readAnalysis; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
+        String mcpSession,policyId,modeId; ObjectNode target; StatementSafety.Reach reach; StatementSafety.Verdict safety; ReadQueries.Analysis readAnalysis; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
         List<UnitCover> unitCover;
         Request(ObjectNode v,String p,AutoCloseable h){value=v;principal=p;hold=h;}
         synchronized void release(){if(!released){released=true;try{hold.close();}catch(Exception ignored){}}}
     }
     ApprovalQueue(Profiles p,AgentAccess a,QueryJobs j){this(p,a,j,System::currentTimeMillis);}
-    ApprovalQueue(Profiles p,AgentAccess a,QueryJobs j,LongSupplier clock){profiles=p;agents=a;jobs=j;this.clock=clock;audit=p.directory().resolve("agent-approvals.jsonl");try{reusable=new ReusableApprovals(p.directory(),clock);}catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}reads=new ReadPermissions(reusable,p,a);j.readPermissions=reads;reads.onChange(this::readPermissionsChanged);}
+    ApprovalQueue(Profiles p,AgentAccess a,QueryJobs j,LongSupplier clock){profiles=p;agents=a;jobs=j;this.clock=clock;audit=p.directory().resolve("agent-approvals.jsonl");try{reusable=new ReusableApprovals(p.directory(),clock);}catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}reads=new ReadPermissions(reusable,p,a);modes=new ApprovalModes(reusable,p);j.readPermissions=reads;reads.onChange(this::readPermissionsChanged);}
     synchronized void otherCount(IntSupplier value){otherCount=value;}
     private volatile int retainedCount;
     private java.util.concurrent.Semaphore capacity=new java.util.concurrent.Semaphore(32);
@@ -46,6 +47,10 @@ final class ApprovalQueue implements AutoCloseable {
             r.value.put("planSql",sql).put("planAnalyze",analyze);r.value.set("planScope",r.scope.deepCopy());
             ObjectNode target=Profiles.JSON.createObjectNode();for(String key:List.of("connectionId","connectionName","database","schema"))if(input.has(key))target.set(key,input.get(key));r.value.set("planRequest",target);
         });
+    }
+    /** A verified read the database could not run read-only (e.g. an H2 view): ask the user, with Allow once only. */
+    synchronized JsonNode requestReview(String principal,String mcpSession,JsonNode input,String why){
+        return request(principal,mcpSession,input,false,r->r.value.put("reviewReason",why),true);
     }
     private JsonNode request(String principal,String mcpSession,JsonNode input,boolean requireReusableRead){
         return request(principal,mcpSession,input,requireReusableRead,null);
@@ -77,11 +82,13 @@ final class ApprovalQueue implements AutoCloseable {
             value.put("database",input.path("database").asText("")).put("schema",input.path("schema").asText(""));value.putObject("target").put("connectionId",p.path("id").asText()).put("connectionName",p.path("name").asText()).put("database",permissionScope.path("database").asText("Saved connection default (connection default)"));}
         value.set("operation",operation.json());value.set("permissionScope",ApprovalScope.display(permissionScope));value.put("agentName",agents.isTrustedLocal(principal)?"Trusted local agents":agents.agent(principal).path("name").asText());
         value.put("identityNotice",agents.isTrustedLocal(principal)?"Persistent grants are shared by Trusted local agents. Session grants apply only to this logical MCP session.":"Permissions belong to this agent identity; temporary grants apply only to this logical MCP session.");
-        value.set("approvalChoices",choices(operation,mcpSession!=null&&reusable.sessions.alive(mcpSession,principal)));
-        value.put("bypassAvailable",mcpSession!=null&&reusable.sessions.alive(mcpSession,principal));
-        ObjectNode bypassTarget=BypassScope.sql(permissionScope);value.put("bypassTarget",BypassScope.label(p.path("name").asText(),bypassTarget));
-        // A statement naming a table in another database or schema is never covered by a bypass on this target.
-        boolean bypassCovers=BypassScope.outside(sql,bypassTarget).isEmpty();
+        boolean live=mcpSession!=null&&reusable.sessions.alive(mcpSession,principal);
+        value.set("approvalChoices",choices(operation,live&&!forceExactReview));
+        // What an approval mode would cover: the target, and how far the statement's references reach from it.
+        ObjectNode target=BypassScope.sql(permissionScope);
+        StatementSafety.Verdict safety=agents.authorization.automatic||forceExactReview?null:StatementSafety.classify(sql,permissionScope);
+        StatementSafety.Reach reach=safety!=null&&safety.read()?StatementSafety.reach(safety.relations(),target):BypassScope.reach(sql,target);
+        if(safety!=null)value.putObject("safety").put("kind",safety.kind().name().toLowerCase(Locale.ROOT)).put("reason",safety.reason());
         boolean verifiedRead=false;try{SqlReadGuard.validate(sql);verifiedRead=Set.of("postgresql","h2","mysql","mariadb").contains(p.path("templateId").asText());}catch(IllegalArgumentException ignored){}value.put("eligiblePersistentRead",verifiedRead).put("readCapability","query");
         value.put("scopeNotice","Standalone connection: use the saved connection's configured database and schema. No project is required. Review every referenced target; qualified SQL and routines may affect other objects allowed by the database account.");
         value.put("transactionNotice","Rollback depends on the database and statement. DDL, explicit commits, routines and external effects may commit independently. Unknown outcomes are never automatically replayed.");
@@ -108,9 +115,14 @@ final class ApprovalQueue implements AutoCloseable {
             unitCover=coverUnits(principal,mcpSession,value,permissionScope,sql);
             if(unitCover==null){ArrayNode coverage=statementCoverage(principal,mcpSession,value,permissionScope,sql);if(coverage.size()>1)value.set("statementCoverage",coverage);}
         }
-        ObjectNode bypass=agents.authorization.automatic?null:reusable.bypassing(principal,mcpSession,bypassTarget,false,!bypassCovers);
-        if(requireReusableRead&&!agents.authorization.automatic&&bypass==null&&(matched==null&&readProof==null))throw new SecurityException("No reusable read permission matches; enable an approval channel to review this request");
-        Request r=new Request(value,principal,()->{});r.mcpSession=mcpSession;r.bypassTarget=bypassTarget;r.bypassCovers=bypassCovers;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;if(initialize!=null)initialize.accept(r);
+        boolean prod="PROD".equals(value.path("environment").asText());
+        value.set("allowChoices",forceExactReview?ApprovalChoices.once():ApprovalChoices.allow(operation,live,readAnalysis,permissionScope,p.path("name").asText(),prod,safety!=null&&safety.read()));
+        // Explicit rules first; then Full Access; then Assisted Approvals for verified reads.
+        boolean ruled=matched!=null||readProof!=null||unitCover!=null;
+        ObjectNode full=ruled||safety==null?null:modes.covering(principal,mcpSession,target,reach,ApprovalModes.FULL,false);
+        ObjectNode assisted=ruled||full!=null||safety==null||!safety.read()?null:modes.covering(principal,mcpSession,target,reach,ApprovalModes.ASSISTED,false);
+        if(requireReusableRead&&!agents.authorization.automatic&&full==null&&assisted==null&&(matched==null&&readProof==null))throw new SecurityException("No reusable read permission matches; enable an approval channel to review this request");
+        Request r=new Request(value,principal,()->{});r.mcpSession=mcpSession;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;if(safety!=null){r.target=target;r.reach=reach;r.safety=safety;}if(initialize!=null)initialize.accept(r);
         hash=Hashes.hash(hash);value.put("requestHash",hash);
         String duplicate;try{duplicate=ledger.lookup(principal,mcpSession,requestId,hash);}catch(RuntimeException invalid){r.release();throw invalid;}
         if(duplicate!=null){r.release();Request previous=requests.get(duplicate);if(previous==null)throw new IllegalArgumentException("Request result expired; operation will not be replayed (request "+duplicate+")");return status(previous,false);}
@@ -123,7 +135,8 @@ final class ApprovalQueue implements AutoCloseable {
         else if(unitCover!=null){useScriptCover(r,unitCover);submit(r,"script_permissions");}
         // targetDefaults: the server filled in the connection's own database/schema; the agent named no target.
         else if(!forceExactReview&&verifiedRead&&(input.path("targetDefaults").asBoolean(false)||!input.has("database")&&!input.has("schema"))&&agents.permitsRead(principal,"query",b)){value.put("authorizationReason","Legacy read policy (unchanged scope)");submit(r,"legacy_policy");}
-        else if(bypass!=null){useBypass(r,bypass);submit(r,"session_bypass");}
+        else if(full!=null){useMode(r,full,false);submit(r,"approval_mode");}
+        else if(assisted!=null){useMode(r,assisted,true);submit(r,"approval_mode");}
         if(r.state.equals("awaiting_approval"))onPending.accept(value.path("id").asText());return status(r,false);
     }
     /** A statement of a multi-statement script that an existing rule already covers. */
@@ -208,19 +221,36 @@ final class ApprovalQueue implements AutoCloseable {
             r.value.put("authorizationReason","Every statement is covered by a saved rule");
         }
     }
-    /** Runs like Allow once; the bypass is checked again right before execution, so turning it off stops queued work. */
-    private void useBypass(Request r,JsonNode policy){r.bypassId=policy.path("id").asText();AgentAuthorization.bypassed(r.value,policy);}
-    /** Approves the requests still waiting that a bypass now covers (requests made before the choice). */
-    synchronized void applyBypass(){
+    /**
+     * Authorized by the session's approval mode. Full Access runs the request like Allow once; Assisted runs the
+     * canonical read statements in a verified read-only session, like a SELECT permission. The grant is checked
+     * again right before execution, so changing the mode stops queued work.
+     */
+    private void useMode(Request r,JsonNode grant,boolean read){
+        r.modeId=grant.path("id").asText();
+        AgentAuthorization.byMode(r.value,ApprovalModes.reason(grant,r.value.path("connectionName").asText(),read)).put("approvalMode",grant.path("mode").asText());
+        if(!read||r.value.has("planSql"))return;
+        r.value.set("reusableScope",r.scope.deepCopy());r.value.put("reusableRead",true).put("readVerified",true).put("readFunctions",r.safety.functions());
+        ArrayNode relations=r.value.putArray("readRelations");r.safety.relations().forEach(x->relations.add(x.json()));
+        if(r.safety.units().size()==1)r.value.put("readExecutionSql",r.safety.units().getFirst());
+        else{ArrayNode units=r.value.putArray("scriptUnits");r.safety.units().forEach(units::add);}
+    }
+    /** Approves the requests still waiting that the session's approval mode now covers (requests made before the change). */
+    synchronized void applyModes(){
         reap();
         for(Request r:List.copyOf(requests.values())){
-            if(!r.state.equals("awaiting_approval"))continue;
-            ObjectNode bypass=reusable.bypassing(r.principal,r.mcpSession,r.bypassTarget,false,!r.bypassCovers);if(bypass==null)continue;
+            if(!r.state.equals("awaiting_approval")||r.target==null)continue;
+            ObjectNode full=modes.covering(r.principal,r.mcpSession,r.target,r.reach,ApprovalModes.FULL,false);
+            ObjectNode grant=full!=null?full:r.safety.read()?modes.covering(r.principal,r.mcpSession,r.target,r.reach,ApprovalModes.ASSISTED,false):null;
+            if(grant==null)continue;
             try{validate(r);}catch(RuntimeException stale){continue;} // changed connection or ended session: leave it for review or expiry
-            useBypass(r,bypass);
-            try{submit(r,"session_bypass");}catch(RuntimeException failed){/* submit marked it failed_to_submit */}
+            useMode(r,grant,full==null);
+            try{submit(r,"approval_mode");}catch(RuntimeException failed){/* submit marked it failed_to_submit */}
         }
     }
+    /** The browser view of one request (after a mode change re-evaluated it). */
+    synchronized JsonNode view(String id){Request r=requests.get(id);if(r==null)throw new IllegalArgumentException("Approval request expired");return status(r,true);}
+    synchronized boolean has(String id){return requests.containsKey(id);}
     private void useReadPolicy(Request r,ArrayNode proof){
         r.readProof=proof;r.value.put("readSession",r.mcpSession);r.value.set("readPermissionProof",proof.deepCopy());r.value.set("reusableScope",r.scope.deepCopy());r.value.put("reusableRead",true).put("authorizationReason","Scoped SELECT permission");
         r.value.put("readExecutionSql",r.readAnalysis.sql());r.value.set("readRelations",r.readAnalysis.json());r.value.put("readFunctions",r.readAnalysis.functions());
@@ -261,10 +291,21 @@ final class ApprovalQueue implements AutoCloseable {
             record(r,"authorized_"+action,session);
             ObjectNode policy=reusable.grant(r.principal,r.mcpSession,action,r.value,r.scope,r.operation);usePolicy(r,policy);submit(r,session);return status(r,true);
         }
-        if(action.equals(ReusableApprovals.BYPASS)){
-            if(!acknowledged)throw new IllegalArgumentException("An explicit human approval decision is required");
-            validate(r);ObjectNode bypass=reusable.bypass(r.principal,r.mcpSession,r.bypassTarget,r.value.path("connectionName").asText(),options.path("bypassScope").asText(ReusableApprovals.BYPASS_TARGET));
-            record(r,"authorized_session_bypass",session);useBypass(r,bypass);submit(r,session);return status(r,true);
+        if(action.equals("mode")){
+            // Changes the session's approval mode; this request runs only if the new mode covers it (callers re-evaluate).
+            if(r.target==null)throw new IllegalArgumentException("Approval modes are not available for this request");
+            validate(r);String[] m=ApprovalModes.parse(options.path("choice").asText());
+            modes.set(r.principal,r.mcpSession,m[0],m[1],m[2],r.target,r.value.path("connectionName").asText(),options.path("confirmed").asBoolean(false));
+            record(r,"approval_mode_"+m[0],session);return status(r,true);
+        }
+        if(action.equals("rule")){
+            JsonNode choice=ApprovalChoices.find(r.value,options.path("choice").asText());
+            if(choice.has("confirm")&&!options.path("confirmed").asBoolean(false))throw new IllegalArgumentException("Confirm this PROD rule first");
+            String mapped=choice.path("action").asText(choice.path("id").asText().equals(ApprovalChoices.ONCE)?"approve_once":"");
+            if(mapped.isEmpty())throw new IllegalArgumentException("Use Choose tables… for a custom selection");
+            ObjectNode extra=Profiles.JSON.createObjectNode();
+            if(mapped.equals(ReadPermissions.ACTION))extra.putObject("readGrant").put("lifetime",choice.path("lifetime").asText()).set("selectors",choice.path("selectors").deepCopy());
+            return decide(session,id,mapped,true,extra);
         }
         if(!action.equals("approve_once"))throw new IllegalArgumentException("Use the scoped reusable approval choices; legacy SQL grants cannot be created by a new approval");
         if(!acknowledged)throw new IllegalArgumentException("Acknowledge the exact SQL, target and possible effects before approving");validate(r);
@@ -280,12 +321,12 @@ final class ApprovalQueue implements AutoCloseable {
         authorize(r);if(!Hashes.revision(profiles.get(r.value.path("connectionId").asText())).equals(r.value.path("profileRevision").asText()))throw new IllegalArgumentException("Connection changed after request; submit a new request for review");
         if(r.readProof!=null)reads.require(r.principal,r.mcpSession,r.readProof);
         if(r.policyId!=null)reusable.require(r.policyId,r.principal,r.mcpSession,r.value,r.scope,r.operation);
-        if(r.bypassId!=null)reusable.requireBypass(r.bypassId,r.principal,r.mcpSession);
+        if(r.modeId!=null)modes.require(r.modeId,r.principal,r.mcpSession);
         if(r.unitCover!=null)for(UnitCover u:r.unitCover){if(u.readProof()!=null)reads.require(r.principal,r.mcpSession,u.readProof());else reusable.require(u.policyId(),r.principal,r.mcpSession,u.value(),r.scope,u.operation());}
     }
     synchronized JsonNode cancel(String principal,String id){Request r=require(principal,id);if(r.state.equals("awaiting_approval")){r.state="cancelled";r.release();record(r,"cancelled","");}else if(!r.jobId.isEmpty()&&r.state.equals("submitted")){jobs.cancel(jobs.require("agent:"+principal,r.jobId));record(r,"cancellation_requested","");}return status(r,false);}
     private Request require(String principal,String id){Request r=requests.get(id);if(r==null||!r.principal.equals(principal))throw new SecurityException("Approval request is not owned by this agent");return r;}
-    private ObjectNode status(Request r,boolean browser){ObjectNode out=r.value.deepCopy().put("approvalId",r.value.path("id").asText());out.remove(List.of("profileRevision","requestHash","reusableScope","readExecutionSql","readRelations","readFunctions","readCatalog","readPermissionProof","readSession","scriptUnits"));out.put("state",r.state);if(browser)out.put("agentId",r.principal);if(!r.jobId.isEmpty()){out.put("jobId",r.jobId);try{JsonNode job=jobs.status("agent:"+r.principal,r.jobId);if(browser){ObjectNode summary=((ObjectNode)job).deepCopy();summary.remove(List.of("result","exception"));out.set("job",summary);}else out.set("job",job);String state=job.path("state").asText();if(Set.of("complete","failed","cancelled").contains(state)&&!r.state.equals(state)){r.state=state;r.release();out.put("state",state);record(r,state,"");}}catch(Exception e){out.put("jobExpired",true);if(r.state.equals("submitted")){r.state="result_expired";r.release();out.put("state",r.state);record(r,r.state,"");}}}return out;}
+    private ObjectNode status(Request r,boolean browser){ObjectNode out=r.value.deepCopy().put("approvalId",r.value.path("id").asText());out.remove(List.of("profileRevision","requestHash","reusableScope","readExecutionSql","readRelations","readFunctions","readCatalog","readPermissionProof","readSession","scriptUnits"));out.put("state",r.state);if(browser){out.put("agentId",r.principal);if(r.target!=null&&r.state.equals("awaiting_approval")){String name=r.value.path("connectionName").asText();out.set("currentMode",modes.current(r.principal,r.mcpSession,r.target,name));out.set("modeChoices",modes.choices(r.principal,r.mcpSession,r.target,name,false));}}if(!r.jobId.isEmpty()){out.put("jobId",r.jobId);try{JsonNode job=jobs.status("agent:"+r.principal,r.jobId);if(browser){ObjectNode summary=((ObjectNode)job).deepCopy();summary.remove(List.of("result","exception"));out.set("job",summary);}else out.set("job",job);String state=job.path("state").asText();if(Set.of("complete","failed","cancelled").contains(state)&&!r.state.equals(state)){r.state=state;r.release();out.put("state",state);record(r,state,"");}}catch(Exception e){out.put("jobExpired",true);if(r.state.equals("submitted")){r.state="result_expired";r.release();out.put("state",r.state);record(r,r.state,"");}}}return out;}
     private void reap(){ledger.reap(reusable.sessions);for(Request r:requests.values())if(!Set.of("awaiting_approval","approved","submitted").contains(r.state))releaseAdmission(r);long now=clock.getAsLong();var iterator=requests.values().iterator();while(iterator.hasNext()){Request r=iterator.next();if(r.state.equals("awaiting_approval")&&(now>=r.value.path("expiresAt").asLong()||!agents.alive("agent:"+r.principal)||r.mcpSession!=null&&!reusable.sessions.alive(r.mcpSession,r.principal))){r.state="expired";r.value.put("failureCode",clock.getAsLong()>=r.value.path("expiresAt").asLong()?"approval_timeout":"access_revoked");r.release();record(r,"expired","");}if(now-r.value.path("expiresAt").asLong()>3600000&&!r.state.equals("submitted")){r.release();releaseAdmission(r);iterator.remove();retainedCount=requests.size();}}}
     private void releaseAdmission(Request r){if(r.admitted){r.admitted=false;capacity.release();}}
     private void trimHistory(){var it=requests.values().iterator();while(requests.size()>64&&it.hasNext()){Request r=it.next();if(!Set.of("awaiting_approval","approved","submitted").contains(r.state)){r.release();releaseAdmission(r);it.remove();}}retainedCount=requests.size();}

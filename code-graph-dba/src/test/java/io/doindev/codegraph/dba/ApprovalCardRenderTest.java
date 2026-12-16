@@ -37,7 +37,24 @@ class ApprovalCardRenderTest {
         r.set("operation", op.json());
         r.set("approvalChoices", ApprovalQueue.choices(op, true));
         r.putObject("selectPermission").put("eligible", !mutation).put("reason", mutation ? "Writes need one-time review" : "Scoped read");
+        ReadQueries.Analysis read = null;
+        if (!mutation) try { read = ReadQueries.analyze(sql, scope); } catch (IllegalArgumentException notRead) { /* no SELECT rules */ }
+        r.set("allowChoices", ApprovalChoices.allow(op, true, read, scope, "test-postgres", "PROD".equals(environment), !mutation));
+        r.putObject("currentMode").put("mode", "default").put("label", "Default Approvals");
+        r.set("modeChoices", modeChoices("PROD".equals(environment)));
         return r;
+    }
+
+    /** The mode menu as the server builds it for a session-only connection. */
+    static com.fasterxml.jackson.databind.node.ArrayNode modeChoices(boolean prod) {
+        var out = Profiles.JSON.createArrayNode();
+        out.addObject().put("id", "mode:default").put("group", "default").put("label", "Default Approvals").put("detail", "Ask for every request").put("enabled", true);
+        for (String mode : List.of("assisted", "full"))
+            for (String[] level : new String[][]{{"schema", "This schema (test-postgres · postgres · public)"}, {"database", "This database (test-postgres · postgres)"}, {"connection", "This connection (test-postgres)"}, {"session", "Every connection"}}) {
+                ObjectNode row = out.addObject().put("id", "mode:" + mode + ":" + level[0] + ":session").put("group", mode).put("label", level[1]).put("detail", "this session").put("enabled", true);
+                if (prod && mode.equals("full")) row.put("confirm", "Full Access lets this agent run any SQL on PROD without asking.");
+            }
+        return out;
     }
 
     static ObjectNode script() {
@@ -142,13 +159,13 @@ class ApprovalCardRenderTest {
                 int width = 1040, height = DesktopApprovals.preferredHeight(r) - 30;
                 body.setSize(width, height);
                 layout(body);
-                JButton button = (JButton) all(body).stream().filter(c -> c instanceof JButton b && buttonText.equals(b.getText())).findFirst().orElseThrow();
+                JButton button = (JButton) all(body).stream().filter(c -> c instanceof JButton b && (buttonText.equals(b.getText()) || buttonText.equals(b.getName()))).findFirst().orElseThrow();
                 JPopupMenu menu = (JPopupMenu) button.getClientProperty("approval.popup");
                 Dimension size = menu.getPreferredSize();
                 menu.setSize(size);
                 layout(menu);
                 Point at = SwingUtilities.convertPoint(button, 0, 0, body);
-                boolean right = buttonText.startsWith("More");
+                boolean right = !buttonText.equals("approval-mode");
                 Rectangle where = new Rectangle(right ? at.x + button.getWidth() - size.width : at.x, at.y - size.height - 6, size.width, size.height);
                 BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
                 Graphics2D g = image.createGraphics();
@@ -167,10 +184,10 @@ class ApprovalCardRenderTest {
     }
 
     @Test void dropdownsOpenAboveTheirButtonsWithExplainedChoices() throws Exception {
-        renderWithPopup(script(), "More ▾", "approval-menu-write.png");
+        renderWithPopup(script(), "approval-allow-menu", "approval-menu-write.png");
         ObjectNode read = request("DEV", "SELECT id, name FROM public.mcp_test_items", false);
-        renderWithPopup(read, "More ▾", "approval-menu-read.png");
-        renderWithPopup(read, "Allow SELECTs…", "approval-menu-scopes.png");
+        renderWithPopup(read, "approval-allow-menu", "approval-menu-read.png");
+        renderWithPopup(read, "approval-mode", "approval-menu-modes.png");
     }
 
     @Test void prodSingleStatementAndReadRequest() throws Exception {
@@ -181,7 +198,19 @@ class ApprovalCardRenderTest {
         assertEquals(780, DesktopApprovals.preferredHeight(request("DEV", "SELECT 1\n".repeat(60), false)), "Long SQL is capped; the SQL area scrolls");
         ObjectNode read = request("DEV", "SELECT id, name, quantity FROM public.mcp_test_items ORDER BY id", false);
         JPanel body = render(read, 1040, DesktopApprovals.preferredHeight(read) - 30, "approval-card-read.png");
-        assertTrue(all(body).stream().anyMatch(c -> c instanceof JButton b && "Allow SELECTs…".equals(b.getText())));
+        // Left: the approval mode. Right: Deny, Allow once, then ▾ with the reusable rules.
+        Component mode = named(body, "approval-mode"), deny = named(body, "approval-deny"), once = named(body, "approval-allow-once"), menu = named(body, "approval-allow-menu");
+        int modeX = SwingUtilities.convertPoint(mode, 0, 0, body).x, denyX = SwingUtilities.convertPoint(deny, 0, 0, body).x;
+        int onceX = SwingUtilities.convertPoint(once, 0, 0, body).x, menuX = SwingUtilities.convertPoint(menu, 0, 0, body).x;
+        assertTrue(modeX < body.getWidth() / 2 && modeX < denyX && denyX < onceX && onceX < menuX, "mode " + modeX + ", deny " + denyX + ", once " + onceX + ", menu " + menuX);
+        assertEquals("Default Approvals ▾", ((JButton) mode).getText());
+        List<String> labels = new ArrayList<>();
+        for (Component c : ((JPopupMenu) ((JButton) menu).getClientProperty("approval.popup")).getComponents()) {
+            if (c instanceof JMenu sub) for (Component k : sub.getMenuComponents()) labels.add(k.getName());
+            else if (c instanceof JMenuItem item && item.isEnabled()) labels.add(item.getName());
+        }
+        assertTrue(labels.containsAll(List.of("approval-allow-exact-session", "approval-allow-select-schema-session", "approval-allow-select-connection-always")), labels.toString());
+        assertTrue(labels.indexOf("approval-allow-exact-session") < labels.indexOf("approval-allow-select-object-session"), "strictest first: " + labels);
         assertButtonsVisible(body);
     }
 }

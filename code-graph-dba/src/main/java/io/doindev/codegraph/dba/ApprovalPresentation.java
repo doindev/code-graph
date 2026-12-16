@@ -9,7 +9,7 @@ final class ApprovalPresentation {
     private ApprovalPresentation(){}
     static ObjectNode safe(JsonNode source){
         ObjectNode out=Profiles.JSON.createObjectNode();
-        for(String key:List.of("id","type","agentId","agentName","identityNotice","operation","permissionScope","approvalChoices","selectPermission","purpose","detail","project","projectId","environment","role","connectionName","database","schema","before","after","target","sql","parameters","classification","mutation","destructive","eligiblePersistentRead","scopeNotice","transactionNotice","expiresAt","requiresDriverInstall","statementCoverage","repositoryName","bypassAvailable","bypassTarget"))
+        for(String key:List.of("id","type","agentId","agentName","identityNotice","operation","permissionScope","approvalChoices","selectPermission","purpose","detail","project","projectId","environment","role","connectionName","database","schema","before","after","target","sql","parameters","classification","mutation","destructive","eligiblePersistentRead","scopeNotice","transactionNotice","expiresAt","requiresDriverInstall","statementCoverage","repositoryName","currentMode","modeChoices","allowChoices","safety","reviewReason"))
             if(source.has(key))out.set(key,source.path(key).deepCopy());
         scrub(out);return out;
     }
@@ -49,6 +49,7 @@ final class ApprovalPresentation {
         }
         field(s,"Agent",r.path("agentName").asText(r.path("agentId").asText()));
         field(s,"Purpose",r.path("purpose").asText());
+        field(s,"Why this asks",r.path("reviewReason").asText());
         String where=String.join(" · ",java.util.stream.Stream.of(env.isBlank()?r.path("connectionName").asText(""):"",r.path("database").asText(""),r.path("schema").asText("")).filter(v->!v.isBlank()).toList());
         field(s,"Target",where);
         field(s,"SQL",r.path("sql").asText());
@@ -60,7 +61,8 @@ final class ApprovalPresentation {
         }
         if(r.path("parameters").size()>0)field(s,"Parameters",r.path("parameters").toPrettyString());
         field(s,"Approval choices",reusableUnavailable(r));
-        if(r.has("approvalChoices"))field(s,"What each choice allows","Allow once: this request only.\nAlways allow this session: this exact statement, until this agent session ends.\nAlways allow: this exact statement on this target, for all local agents, until revoked in /dba → Permissions.\nSimilar statements (▾ menu): the same category of statement on this exact target."+(r.path("bypassAvailable").asBoolean()?"\nBypass approvals: this request and every later request from this agent session to "+r.path("bypassTarget").asText("this target")+", without asking, until the session ends or you turn it off in /dba → Permissions. Statements that name another database or schema still ask. Its menu widens this to the whole connection, or to every request in the session.":""));
+        if(r.has("modeChoices"))field(s,"Approval mode",r.path("currentMode").path("label").asText("Default Approvals")+"\nDefault Approvals: ask for every request unless a rule allows it.\nAssisted Approvals: run verified reads (SELECT, EXPLAIN, SHOW) without asking; everything else still asks.\nFull Access: run anything without asking.\nModes apply to this agent session and the level you pick (schema, database, connection or every connection); change them any time here or in /dba → Permissions → Sessions.");
+        if(r.has("allowChoices"))field(s,"What each choice allows","Allow once: this request only.\nThis exact statement: the identical SQL and parameters on this target, this session or always.\nSimilar statements: the same category of statement on this target.\nAll SELECT statements: any verified SELECT within the tables, schema, database or connection you pick.");
         if(r.has("operation")){field(s,"Operation category",r.path("operation").path("category").asText());field(s,"Limitations",r.path("operation").path("limitations").asText());}
         field(s,"Request",r.path("type").asText("live_sql").replace('_',' '));field(s,"Identity",r.path("identityNotice").asText());
         field(s,"Browser workspace",r.path("detail").asText());

@@ -163,6 +163,11 @@ public final class CodeGraphMcpServer implements AutoCloseable {
                 .build();
         return new McpServerFeatures.SyncToolSpecification(mcpTool, (exchange, request) -> {
             long startedMs = System.currentTimeMillis(), startedNanos = System.nanoTime();
+            if (tool instanceof DbaMcpTools.AgentTool agent) {
+                // Display only: the /dba Sessions panel shows which client each agent session belongs to.
+                var client = exchange.getClientInfo();
+                if (client != null) agent.describeClient((String)exchange.transportContext().get(DbaMcpTools.SESSION), client.name(), client.version());
+            }
             ToolResponse response = tool instanceof DbaMcpTools.AgentTool agent
                     ? agent.execute((String)exchange.transportContext().get(DbaMcpTools.PRINCIPAL), (String)exchange.transportContext().get(DbaMcpTools.SESSION),
                             withClientRoot(exchange, tool.spec().name(), MAPPER.valueToTree(request.arguments())), progress(exchange, request.progressToken()))

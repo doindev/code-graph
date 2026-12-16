@@ -58,6 +58,10 @@ record ConnectionDraft(ObjectNode profile,ObjectNode secret) {
         JsonNode environment=input.path("environment");
         if(!environment.isMissingNode()&&!environment.isNull()&&!environment.asText().isBlank())p.put("environment",environment(environment.asText()));
         String schema=input.path("defaultSchema").asText("").strip();if(schema.length()>256||schema.chars().anyMatch(Character::isISOControl))throw new IllegalArgumentException("Default schema must be at most 256 printable characters");if(!schema.isEmpty())p.put("defaultSchema",schema);
+        // How long approval modes (Assisted Approvals, Full Access) last on this connection; never shown to agents.
+        String lifetime=input.path("approvalModeLifetime").asText("").strip();
+        if(!lifetime.isEmpty()&&!java.util.Set.of("mcp_session","until_revoked").contains(lifetime))throw new IllegalArgumentException("Approval modes last for this agent session (mcp_session) or until revoked (until_revoked)");
+        if(lifetime.equals("until_revoked"))p.put("approvalModeLifetime","until_revoked");
         String notes=input.path("notes").asText("").strip();if(notes.length()>500)throw new IllegalArgumentException("Notes must be at most 500 characters");if(!notes.isEmpty())p.put("notes",notes);
     }
     static String environment(String raw){String value=raw.strip().toUpperCase(Locale.ROOT);if(value.equals("LOCAL"))value="DEV";if(value.equals("STAGING"))value="STAGE";if(value.equals("PRODUCTION"))value="PROD";if(!ENVIRONMENTS.contains(value))throw new IllegalArgumentException("Environment must be DEV, TEST, STAGE or PROD");return value;}

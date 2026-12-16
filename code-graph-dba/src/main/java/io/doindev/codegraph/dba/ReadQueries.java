@@ -11,7 +11,9 @@ import java.util.*;
 
 /** Version two read grammar. Legacy approval grammar deliberately does not call this class. */
 final class ReadQueries {
-    static final Set<String> VENDORS=Set.of("postgresql","mysql","mariadb","oracle");
+    static final Set<String> VENDORS=Set.of("postgresql","mysql","mariadb","oracle","h2");
+    /** Engines whose unquoted identifiers fold to upper case. */
+    private static final Set<String> UPPER=Set.of("oracle","h2");
     private static final Set<String> FUNCTIONS=Set.of("COUNT","SUM","AVG","MIN","MAX","COALESCE","NULLIF","ABS","LOWER","UPPER","LENGTH","CHAR_LENGTH");
     private static final Set<String> NODES=Set.of("PlainSelect","Values","SelectItem","ParenthesedSelect","SetOperationList","UnionOp",
         "Table","Column","Database","Alias","LongValue","DoubleValue","StringValue","NullValue","BooleanValue","JdbcParameter",
@@ -28,11 +30,19 @@ final class ReadQueries {
     }
     static Analysis analyze(String sql,JsonNode scope){
         String vendor=scope.path("vendor").asText();
-        if(!VENDORS.contains(vendor))throw new IllegalArgumentException("SELECT permissions require a verified PostgreSQL, MySQL, MariaDB or Oracle read-only transaction adapter");
+        if(!VENDORS.contains(vendor))throw new IllegalArgumentException("Verified reads need a PostgreSQL, MySQL, MariaDB, Oracle or H2 connection");
         if(scope.path("database").asText().isBlank()||scope.path("schema").asText().isBlank())throw new IllegalArgumentException("Select an explicit database and schema");
         DbaLimits.sql(sql);
         // Dialect escapes and executable comments must never bypass the positive AST grammar.
         if(sql.contains("\\")||sql.contains("@")||sql.contains("/*!" )||sql.toUpperCase(Locale.ROOT).contains("/*M!"))throw new IllegalArgumentException("Dialect escapes, variables and executable comments require one-time review");
+        StatementSafety.lexical(sql,vendor);
+        Analysis first=parse(sql,scope);
+        // Parser differential guard: the canonical SQL (the only text ever executed) must parse back to itself.
+        Analysis again;try{again=parse(first.sql(),scope);}catch(IllegalArgumentException e){throw new IllegalArgumentException("The canonical form of this SELECT does not re-parse identically");}
+        if(!again.sql().equals(first.sql())||!again.relations().equals(first.relations())||again.functions()!=first.functions())throw new IllegalArgumentException("The canonical form of this SELECT does not re-parse identically");
+        return first;
+    }
+    private static Analysis parse(String sql,JsonNode scope){
         try{
             var statements=CCJSqlParserUtil.parseStatements(sql,p->p.withTimeOut(500));
             if(statements.size()!=1||!(statements.get(0) instanceof Select select))throw new IllegalArgumentException("Exactly one read-only SELECT is required");
@@ -57,7 +67,7 @@ final class ReadQueries {
         if(raw.length()>1&&((raw.startsWith("\"")&&raw.endsWith("\""))||(raw.startsWith("`")&&raw.endsWith("`")))){
             String q=raw.substring(0,1);return raw.substring(1,raw.length()-1).replace(q+q,q);
         }
-        return vendor.equals("postgresql")?raw.toLowerCase(Locale.ROOT):vendor.equals("oracle")?raw.toUpperCase(Locale.ROOT):raw;
+        return vendor.equals("postgresql")?raw.toLowerCase(Locale.ROOT):UPPER.contains(vendor)?raw.toUpperCase(Locale.ROOT):raw;
     }
     private static final class Walker {
         final JsonNode scope;final String vendor;final Set<Relation> relations=new LinkedHashSet<>();
@@ -86,7 +96,8 @@ final class ReadQueries {
                 }
             }
             if(value instanceof Column column){
-                if(vendor.equals("oracle")&&Set.of("NEXTVAL","CURRVAL").contains(identifier(column.getColumnName(),vendor).toUpperCase(Locale.ROOT)))throw new IllegalArgumentException("Oracle sequence pseudocolumns require one-time review");
+                // Oracle (and H2's compatibility modes) read seq.NEXTVAL as a sequence call, which writes.
+                if(Set.of("NEXTVAL","CURRVAL").contains(identifier(column.getColumnName(),vendor).toUpperCase(Locale.ROOT)))throw new IllegalArgumentException("Sequence pseudocolumns require one-time review");
                 return; // Column qualifiers are aliases, not relation reads.
             }
             if(value instanceof Table t){
@@ -94,10 +105,10 @@ final class ReadQueries {
                 if(schema.isEmpty()&&ctes.contains(object))return;
                 if(t.getDatabase()!=null&&t.getDatabase().getDatabaseName()!=null)throw new IllegalArgumentException("Three-part and remote relation names require one-time review");
                 if(schema.isEmpty())schema=scope.path("schema").asText();
-                String database=Set.of("postgresql","oracle").contains(vendor)?scope.path("database").asText():schema;
+                String database=Set.of("postgresql","oracle","h2").contains(vendor)?scope.path("database").asText():schema;
                 if(relations.size()>=256)throw new IllegalArgumentException("At most 256 referenced relations are supported");
                 relations.add(new Relation(database,schema,object));
-                String quote=Character.toString(Set.of("postgresql","oracle").contains(vendor)?34:96);t.setSchemaName(quote+schema.replace(quote,quote+quote)+quote);
+                String quote=Character.toString(Set.of("mysql","mariadb").contains(vendor)?96:34);t.setSchemaName(quote+schema.replace(quote,quote+quote)+quote);
             }
             if(value instanceof Function f){
                 String name=f.getName();String canonical=name.toUpperCase(Locale.ROOT);

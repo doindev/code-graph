@@ -7,6 +7,12 @@ PROD. Agents only ever see names, environments, engines, notes and whether write
 **Connections are not read-only.** You may submit reads, writes, DDL and scripts on any
 connection; the user approves each request that no saved rule already covers.
 
+Every agent session starts with **Default Approvals**: anything not already allowed asks.
+The user may relax this for your session in the prompt or in `/dba`: **Assisted Approvals**
+runs verified reads (SELECT, EXPLAIN without ANALYZE, a few SHOW/DESCRIBE statements)
+without asking; **Full Access** runs anything. You cannot set or ask the tools to change the
+mode; if prompts slow the work down, say so in chat and let the user decide.
+
 ## Find the connection
 
 ```json
@@ -55,7 +61,7 @@ Responses:
 
 | `status` | Meaning | Do |
 |---|---|---|
-| `ok` | Ran | Use `results`; `approval.rule` says if a saved rule allowed it |
+| `ok` | Ran | Use `results`; `approval.decision` is `approved` (prompt), `allowed_by_rule` or `allowed_by_mode` (`approval.mode`), and `approval.rule` says why |
 | `denied` | User said no | Do not resubmit; explain and ask in chat |
 | `approval_timeout` | Nobody answered | Ask the user in chat before trying again |
 | `cancelled` | Session or call ended | Resubmit only if the user still wants it |
