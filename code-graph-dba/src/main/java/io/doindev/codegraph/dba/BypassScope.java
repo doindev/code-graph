@@ -9,10 +9,10 @@ import net.sf.jsqlparser.util.TablesNamesFinder;
 import java.util.*;
 
 /**
- * What one Bypass approvals choice covers: requests from one agent session to one target. A SQL target is the
- * connection, database and schema the request runs against; a native target is the connection (and the
- * MongoDB database when the command names one). A statement that names a table in another database or schema
- * is not covered, as far as the parser can tell; SQL it cannot parse is judged by its target alone.
+ * The target an approval mode is checked against: the connection, database and schema a SQL request runs
+ * against, or for a native command the connection (and the MongoDB database when the command names one), plus
+ * how far a statement reaches beyond it ({@link #reach}). SQL the parser cannot read reaches UNKNOWN, which only
+ * connection- and session-level modes cover.
  */
 final class BypassScope {
     private BypassScope() {}
@@ -68,6 +68,36 @@ final class BypassScope {
             return List.of();
         }
         return List.copyOf(found);
+    }
+
+    /**
+     * How far the tables a statement names reach from its target: its schema, another schema of its database, or
+     * another database. UNKNOWN when the SQL can't be parsed; then only connection-wide approval modes cover it.
+     */
+    static StatementSafety.Reach reach(String sql, JsonNode target) {
+        String database = target.path("database").asText(""), schema = target.path("schema").asText("");
+        StatementSafety.Reach[] reach = {StatementSafety.Reach.SCHEMA};
+        try {
+            for (var statement : CCJSqlParserUtil.parseStatements(sql, p -> p.withTimeOut(500))) {
+                new TablesNamesFinder<Void>() {
+                    @Override public <S> Void visit(Table table, S context) {
+                        String tableSchema = bare(table.getSchemaName());
+                        String tableDatabase = table.getDatabase() == null ? "" : bare(table.getDatabase().getDatabaseName());
+                        // MySQL/MariaDB: db.table parses as schema.table, and their database is the schema.
+                        boolean mysqlStyle = schema.isBlank() || schema.equalsIgnoreCase(database);
+                        if (!tableDatabase.isEmpty() && !tableDatabase.equalsIgnoreCase(database)) reach[0] = StatementSafety.Reach.OTHER;
+                        else if (!tableSchema.isEmpty() && !tableSchema.equalsIgnoreCase(schema.isBlank() ? database : schema)) {
+                            if (mysqlStyle) reach[0] = StatementSafety.Reach.OTHER;
+                            else if (reach[0] == StatementSafety.Reach.SCHEMA) reach[0] = StatementSafety.Reach.DATABASE;
+                        }
+                        return super.visit(table, context);
+                    }
+                }.getTables(statement);
+            }
+        } catch (Exception | StackOverflowError unparsed) {
+            return StatementSafety.Reach.UNKNOWN;
+        }
+        return reach[0];
     }
 
     private static String bare(String name) {

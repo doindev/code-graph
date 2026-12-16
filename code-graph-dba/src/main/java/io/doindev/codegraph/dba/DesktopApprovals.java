@@ -5,6 +5,7 @@ import java.awt.*;
 import java.awt.event.*;
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 import javax.swing.*;
@@ -149,68 +150,56 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
         if(notes.getComponentCount()>0)footer.add(notes,BorderLayout.NORTH);
         JPanel decisions=new JPanel(new BorderLayout(12,0));decisions.setOpaque(false);
         decisions.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1,0,0,0,ApprovalStyle.LINE),new EmptyBorder(14,0,0,0)));
-        JButton deny=ApprovalStyle.button("Deny",ApprovalStyle.Kind.DENY);deny.addActionListener(e->resolve("reject",false));
-        deny.getAccessibleContext().setAccessibleDescription("Reject this request. Escape and closing the window also deny.");
-        JPanel left=new JPanel(new FlowLayout(FlowLayout.LEFT,0,0));left.setOpaque(false);left.add(deny);decisions.add(left,BorderLayout.WEST);
-        JPanel actions=new JPanel(new ApprovalStyle.WrapLayout(FlowLayout.RIGHT,8,0));actions.setOpaque(false);
-        JButton once=ApprovalStyle.button("Allow once",ApprovalStyle.Kind.PRIMARY);once.addActionListener(e->resolve("approve_once",true));once.getAccessibleContext().setAccessibleDescription("Approve this exact request once without creating a permission");
-        boolean writes=r.path("mutation").asBoolean(!r.path("eligiblePersistentRead").asBoolean());
-        // SELECT permissions can never cover a write, so the option is only offered for reads.
-        if(r.has("selectPermission")&&!writes){
-            JButton read=ApprovalStyle.button("Allow SELECTs…",ApprovalStyle.Kind.SECONDARY);read.setEnabled(r.path("selectPermission").path("eligible").asBoolean());read.setToolTipText(r.path("selectPermission").path("reason").asText());
-            JPopupMenu scopes=ApprovalStyle.menu();String[] levels={"object","schema","database","connection"},labels={"These tables/views…","These schemas…","These databases…","This connection…"};
-            String[] scopeHelp={"Only the tables and views this query reads","Every table and view in the schemas it reads","Everything in the databases it reads","Any SELECT on this connection"};
-            for(int i=0;i<levels.length;i++){String level=levels[i];JMenuItem item=ApprovalStyle.item(labels[i],scopeHelp[i]);item.addActionListener(e->chooseReadScope(r,level));scopes.add(item);}
-            JMenuItem custom=ApprovalStyle.item("Custom selection…","Pick objects in the browser review");custom.addActionListener(e->detailed.run());scopes.add(custom);
-            read.addActionListener(e->ApprovalStyle.showAbove(scopes,read,false));read.putClientProperty("approval.popup",scopes);actions.add(read);
+        // Left: the session's approval mode. Right: Deny, then Allow once with ▾ for reusable rules, strictest first.
+        JPanel left=new JPanel(new FlowLayout(FlowLayout.LEFT,0,0));left.setOpaque(false);decisions.add(left,BorderLayout.WEST);
+        if(r.path("modeChoices").isArray()&&r.path("modeChoices").size()>0){
+            JButton mode=ApprovalStyle.button(modeLabel(r)+" ▾",ApprovalStyle.Kind.SECONDARY);mode.setName("approval-mode");
+            mode.setToolTipText("Approval mode for this agent session: "+r.path("currentMode").path("label").asText("Default Approvals"));
+            mode.getAccessibleContext().setAccessibleName("Approval mode");mode.getAccessibleContext().setAccessibleDescription(mode.getToolTipText());
+            JPopupMenu menu=ApprovalStyle.menu();String group="";JMenu saved=null;
+            for(JsonNode choice:r.path("modeChoices")){
+                String g=choice.path("group").asText();
+                if(!g.equals(group)){group=g;saved=null;if(menu.getComponentCount()>0)menu.add(ApprovalStyle.separator());if(!g.equals("default"))menu.add(heading(g.equals("full")?"Full Access — runs anything without asking":"Assisted Approvals — runs verified reads without asking"));}
+                JMenuItem item=ApprovalStyle.item(choice.path("label").asText());item.setEnabled(choice.path("enabled").asBoolean());
+                item.setName("approval-mode-"+choice.path("id").asText().replace(':','-'));
+                item.setToolTipText(choice.path("reason").asText().isBlank()?choice.path("detail").asText():choice.path("reason").asText());
+                item.addActionListener(e->choose("mode",choice));
+                // Until-revoked rows (offered only when the connection allows them) sit in a submenu to keep the menu short.
+                if(choice.path("lifetime").asText().equals("until_revoked")){if(saved==null){saved=submenu("Until revoked");saved.setName("approval-mode-"+g+"-until-revoked");menu.add(saved);}saved.add(item);}
+                else menu.add(item);
+            }
+            mode.addActionListener(e->ApprovalStyle.showAbove(menu,mode,false));mode.putClientProperty("approval.popup",menu);left.add(mode);
         }
-        if(r.path("approvalChoices").isArray()){
-            JButton arrow=ApprovalStyle.button("More ▾",ApprovalStyle.Kind.SECONDARY);arrow.setToolTipText("Reusable approval choices");arrow.getAccessibleContext().setAccessibleName("Reusable approval choices");
-            JPopupMenu menu=ApprovalStyle.menu();
-            for(JsonNode choice:r.path("approvalChoices")){
-                if(java.util.Set.of("session_exact","always_exact","approve_once").contains(choice.path("action").asText()))continue;
-                String lifetime=choice.path("lifetime").asText();
-                String meaning=choice.path("enabled").asBoolean()?"Same kind of statement on these objects · "+("mcp_session".equals(lifetime)?"until this agent session ends":"until you revoke it"):"Not available for this request";
-                JMenuItem item=ApprovalStyle.item(choice.path("label").asText(),meaning);
-                item.setEnabled(choice.path("enabled").asBoolean());item.setToolTipText(choice.path("reason").asText()+" · "+choice.path("lifetime").asText());
-                item.getAccessibleContext().setAccessibleDescription(item.getToolTipText());item.addActionListener(e->resolve(choice.path("action").asText(),true));menu.add(item);
+        JPanel actions=new JPanel(new ApprovalStyle.WrapLayout(FlowLayout.RIGHT,8,0));actions.setOpaque(false);
+        JButton deny=ApprovalStyle.button("Deny",ApprovalStyle.Kind.DENY);deny.setName("approval-deny");deny.addActionListener(e->resolve("reject",false));
+        deny.getAccessibleContext().setAccessibleDescription("Reject this request. Escape and closing the window also deny.");actions.add(deny);
+        JButton once=ApprovalStyle.button("Allow once",ApprovalStyle.Kind.PRIMARY);once.setName("approval-allow-once");once.addActionListener(e->resolve("approve_once",true));once.getAccessibleContext().setAccessibleDescription("Approve this exact request once without creating a permission");
+        actions.add(once);
+        if(r.path("allowChoices").size()>1){
+            JButton arrow=ApprovalStyle.button("▾",ApprovalStyle.Kind.PRIMARY);arrow.setName("approval-allow-menu");arrow.setToolTipText("Allow this and similar requests without asking");
+            arrow.getAccessibleContext().setAccessibleName("More ways to allow");
+            JPopupMenu menu=ApprovalStyle.menu();String group="";JMenu saved=null;
+            for(JsonNode choice:r.path("allowChoices")){
+                String g=choice.path("group").asText();if(g.equals("once"))continue;
+                if(!g.equals(group)){
+                    group=g;
+                    if(g.equals("select_always")){saved=submenu("All SELECT statements · until revoked");saved.setName("approval-allow-select-always");menu.add(saved);}
+                    else{if(Set.of("select_session","custom").contains(g)||menu.getComponentCount()==0)if(menu.getComponentCount()>0)menu.add(ApprovalStyle.separator());if(g.equals("select_session"))menu.add(heading("All SELECT statements · this session"));}
+                }
+                JMenuItem item=ApprovalStyle.item(choice.path("label").asText());
+                item.setEnabled(choice.path("enabled").asBoolean());item.setName("approval-allow-"+choice.path("id").asText().replace(':','-'));
+                item.setToolTipText(choice.path("enabled").asBoolean()?choice.path("detail").asText():choice.path("reason").asText());
+                item.addActionListener(e->{if(ApprovalChoices.CUSTOM.equals(choice.path("id").asText()))detailed.run();else choose("rule",choice);});
+                if(g.equals("select_always"))saved.add(item);else menu.add(item);
             }
             String unavailable=ApprovalPresentation.reusableUnavailable(r);
             if(!unavailable.isBlank()){
-                menu.add(ApprovalStyle.separator());
-                JLabel explanation=ApprovalStyle.wrapped(unavailable,300);
+                menu.add(ApprovalStyle.separator());JLabel explanation=ApprovalStyle.wrapped(unavailable,300);
                 explanation.setName("approval-reuse-unavailable");explanation.setForeground(ApprovalStyle.MUTED);
-                explanation.getAccessibleContext().setAccessibleName("Reusable approval unavailable");
-                explanation.getAccessibleContext().setAccessibleDescription(unavailable);menu.add(explanation);
+                explanation.getAccessibleContext().setAccessibleName("Reusable approval unavailable");explanation.getAccessibleContext().setAccessibleDescription(unavailable);menu.add(explanation);
             }
-            arrow.addActionListener(e->ApprovalStyle.showAbove(menu,arrow,true));arrow.putClientProperty("approval.popup",menu);
-            if(menu.getComponentCount()>0)actions.add(arrow);
-            // Always allow (this session / until revoked) are first-class buttons; similar-statement rules stay in the menu.
-            for(JsonNode choice:r.path("approvalChoices"))if(java.util.Set.of("session_exact","always_exact").contains(choice.path("action").asText())){
-                JButton b=ApprovalStyle.button(choice.path("label").asText(),ApprovalStyle.Kind.SECONDARY);b.setEnabled(choice.path("enabled").asBoolean());b.setToolTipText(choice.path("reason").asText());
-                b.getAccessibleContext().setAccessibleDescription(choice.path("reason").asText());String action=choice.path("action").asText();b.addActionListener(e->resolve(action,true));actions.add(b);
-            }
-        }else if(r.path("eligiblePersistentRead").asBoolean()){
-            JButton persistent=ApprovalStyle.button("Allow selected read access",ApprovalStyle.Kind.SECONDARY);
-            persistent.setToolTipText("Always allow this read on this target");
-            persistent.addActionListener(e->resolve(r.has("projectId")?"always_binding_read":"always_connection_read",true));actions.add(persistent);
+            arrow.addActionListener(e->ApprovalStyle.showAbove(menu,arrow,true));arrow.putClientProperty("approval.popup",menu);actions.add(arrow);
         }
-        if(r.path("bypassAvailable").asBoolean()){
-            // The button covers this connection, database and schema; its menu widens that to the connection or the whole session.
-            String connection=r.path("connectionName").asText(r.path("target").path("connectionName").asText("this connection")),target=r.path("bypassTarget").asText(connection);
-            JButton bypass=ApprovalStyle.button("Bypass approvals",ApprovalStyle.Kind.SECONDARY);bypass.setName("approval-bypass");
-            bypass.setToolTipText("Approve this request and every later request from this agent session to "+target+" without asking, until the session ends");
-            bypass.getAccessibleContext().setAccessibleDescription(bypass.getToolTipText());bypass.addActionListener(e->resolve(ReusableApprovals.BYPASS,true,bypassScope(ReusableApprovals.BYPASS_TARGET)));actions.add(bypass);
-            JButton wider=ApprovalStyle.button("▾",ApprovalStyle.Kind.SECONDARY);wider.setName("approval-bypass-scope");wider.setToolTipText("Bypass approvals scope");wider.getAccessibleContext().setAccessibleName("Bypass approvals scope");
-            JPopupMenu scopes=ApprovalStyle.menu();
-            String[][] items={{ReusableApprovals.BYPASS_TARGET,"This database and schema","Every later request to "+target+"; statements naming another schema still ask"},
-                {ReusableApprovals.BYPASS_CONNECTION,"This connection","Every later request to any database or schema on "+connection},
-                {ReusableApprovals.BYPASS_SESSION,"Everything in this agent session","Every later request from this agent session, on every connection"}};
-            for(String[] item:items){JMenuItem choice=ApprovalStyle.item(item[1],item[2]);choice.setName("approval-bypass-"+item[0]);choice.setToolTipText(item[2]);
-                choice.getAccessibleContext().setAccessibleDescription(item[2]);choice.addActionListener(e->resolve(ReusableApprovals.BYPASS,true,bypassScope(item[0])));scopes.add(choice);}
-            wider.addActionListener(e->ApprovalStyle.showAbove(scopes,wider,true));wider.putClientProperty("approval.popup",scopes);actions.add(wider);
-        }
-        actions.add(once);
         decisions.add(actions,BorderLayout.CENTER);
         footer.add(meta,BorderLayout.CENTER);footer.add(decisions,BorderLayout.SOUTH);
         body.add(footer,BorderLayout.SOUTH);
@@ -221,25 +210,22 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
         if(backdrop!=null&&backdrop.isAlwaysOnTop())backdrop.setAlwaysOnTop(false);
         if(card!=null&&card.isAlwaysOnTop())card.setAlwaysOnTop(false);
     }
-    private void chooseReadScope(JsonNode request,String level){
-        var selectors=Profiles.JSON.createArrayNode();java.util.Set<String> seen=new java.util.HashSet<>();
-        for(JsonNode original:request.path("readGrantDraft").path("selectors").isArray()?request.path("readGrantDraft").path("selectors"):request.path("selectPermission").path("selectors")){
-            com.fasterxml.jackson.databind.node.ObjectNode selector=original.deepCopy();selector.put("level",level);
-            if(!level.equals("object"))selector.remove("object");
-            if(level.equals("database")||level.equals("connection"))selector.remove("schema");
-            if(level.equals("connection"))selector.remove("database");
-            if(level.equals("object")&&!selector.has("object")||java.util.Set.of("object","schema").contains(level)&&!selector.has("schema"))continue;
-            if(seen.add(selector.toString()))selectors.add(selector);
-        }
-        if(selectors.isEmpty()){JOptionPane.showMessageDialog(card,"This query has no concrete table selection. Choose a schema or database scope.");return;}
-        JComboBox<String> duration=new JComboBox<>(new String[]{"This MCP session","Until revoked"});duration.getAccessibleContext().setAccessibleName("Permission duration");duration.setSelectedIndex(request.path("readGrantDraft").path("lifetime").asText().equals("until_revoked")?1:0);
-        JTextArea preview=new JTextArea(request.path("agentName").asText()+"\n"+selectors.toPrettyString()+"\nIncludes scoped metadata. Broad scopes include future objects and system catalogs. Database privileges still apply.");preview.setEditable(false);preview.setLineWrap(true);preview.setWrapStyleWord(true);preview.setRows(10);preview.setColumns(55);
-        JPanel panel=new JPanel(new BorderLayout(0,8));panel.add(new JScrollPane(preview),BorderLayout.CENTER);panel.add(duration,BorderLayout.SOUTH);
-        if(JOptionPane.showOptionDialog(card,panel,"Allow SELECTs",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE,null,new String[]{"Grant and run","Cancel"},"Cancel")!=0)return;
-        var grant=Profiles.JSON.createObjectNode().put("lifetime",duration.getSelectedIndex()==0?"mcp_session":"until_revoked");grant.set("selectors",selectors);
-        var options=Profiles.JSON.createObjectNode();options.set("readGrant",grant);resolve(ReadPermissions.ACTION,true,options);
+    static String modeLabel(JsonNode r){return switch(r.path("currentMode").path("mode").asText("default")){case "full"->"Full Access";case "assisted"->"Assisted Approvals";default->"Default Approvals";};}
+    private static JMenu submenu(String text){
+        JMenu m=new JMenu(text);m.setFont(m.getFont().deriveFont(Font.PLAIN,13f));m.setForeground(ApprovalStyle.TEXT);m.setBackground(ApprovalStyle.SURFACE);m.setOpaque(true);
+        m.setBorder(new EmptyBorder(7,16,7,18));JPopupMenu popup=m.getPopupMenu();popup.setBackground(ApprovalStyle.SURFACE);popup.setBorder(ApprovalStyle.menu().getBorder());return m;
     }
-    private static JsonNode bypassScope(String level){return Profiles.JSON.createObjectNode().put("bypassScope",level);}
+    /** A section heading inside a menu (not selectable). */
+    private static JComponent heading(String text){JLabel h=new JLabel(text);h.setOpaque(true);h.setBackground(ApprovalStyle.SURFACE);h.setForeground(ApprovalStyle.SUBTLE);h.setFont(h.getFont().deriveFont(Font.BOLD,11.5f));h.setBorder(new EmptyBorder(6,16,3,18));h.getAccessibleContext().setAccessibleDescription("Section heading");return h;}
+    /** A mode or rule choice; a PROD choice first shows the server's confirmation text. */
+    private void choose(String action,JsonNode choice){
+        boolean confirmed=false;
+        if(choice.has("confirm")){
+            if(JOptionPane.showOptionDialog(card,ApprovalStyle.wrapped(choice.path("confirm").asText(),420),"Confirm on PROD",JOptionPane.OK_CANCEL_OPTION,JOptionPane.WARNING_MESSAGE,null,new String[]{"Confirm","Cancel"},"Cancel")!=0)return;
+            confirmed=true;
+        }
+        resolve(action,true,Profiles.JSON.createObjectNode().put("choice",choice.path("id").asText()).put("confirmed",confirmed));
+    }
     private void resolve(String action,boolean acknowledged){resolve(action,acknowledged,Profiles.JSON.createObjectNode());}
     private void resolve(String action,boolean acknowledged,JsonNode options){if(resolving)return;resolving=true;Consumer<ApprovalBroker.Decision> callback=decision;disposeWindows();if(callback!=null)callback.accept(new ApprovalBroker.Decision(action,acknowledged,options));}
     public void dismiss(){if(Boolean.TRUE.equals(usable)||card!=null||backdrop!=null)EventQueue.invokeLater(this::disposeWindows);}

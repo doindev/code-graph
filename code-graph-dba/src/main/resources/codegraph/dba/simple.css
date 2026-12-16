@@ -76,3 +76,19 @@ table.data tr.disabled{opacity:.5}
 #browse-add:hover{background:#1e2942}
 .connection-editor textarea{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:8px;font:inherit;line-height:1.4;resize:vertical;min-height:56px}
 .connection-editor textarea:focus{outline:none;border-color:var(--accent,#4f8fd8)}
+
+/* Icon-only refresh buttons (Permissions, Activity, a connection's rules). */
+.icon-button{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0}
+.icon-button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.icon-button.spinning svg{animation:icon-spin .8s linear infinite}
+@keyframes icon-spin{to{transform:rotate(360deg)}}
+.head-tools{display:flex;align-items:center;gap:10px}.head-tools label.inline{display:flex;align-items:center;gap:6px;margin:0}
+/* A connection's rules and approval modes, opened from its Rules button. */
+.connection-block{border-top:1px solid rgba(255,255,255,.04)}.connection-block:first-of-type{border-top:0}.connection-block .connection{border-top:0}
+.connection-rules{margin:2px 0 10px 12px;padding:8px 10px;border-left:2px solid var(--line,#2b3546)}
+.connection-rules-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.connection-rules .approval-confirm{margin-top:8px;border:1px solid #b83232;background:#3a1d1f;color:#ffd6d6;border-radius:5px;padding:8px 10px}
+.connection-rules .approval-confirm p{margin:0 0 6px}.connection-rules .approval-confirm button{margin-right:6px}
+/* Row actions stay a table cell (a flex td drops out of the row); buttons sit side by side at the right. */
+.data td.actions{display:table-cell;text-align:right;white-space:nowrap}.data td.actions button{margin-left:6px}
+.session-modes .mode-line button{margin-left:2px}

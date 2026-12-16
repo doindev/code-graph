@@ -155,9 +155,11 @@ final class AgentCalls {
             case "rejected" -> "denied";
             case "expired" -> "timeout";
             case "cancelled" -> "cancelled";
-            default -> reason.isEmpty() ? "approved" : "allowed_by_rule";
+            default -> reason.isEmpty() ? "approved" : "approval_mode".equals(request.path("approvalChannel").asText()) ? "allowed_by_mode" : "allowed_by_rule";
         });
         if (!reason.isEmpty()) approval.put("rule", reason);
+        // The user relaxed approvals for this session; only the user can change it (in the prompt or in /dba).
+        if (request.has("approvalMode")) approval.put("mode", request.path("approvalMode").asText());
         switch (state) {
             case "rejected" -> out.put("status", "denied").put("message", "The user denied this request. Do not resubmit it; ask the user in chat what they want instead.");
             case "expired" -> {

@@ -31,24 +31,21 @@ class DesktopApprovalsTest {
         JDialog card=null;for(int i=0;i<100;i++){card=onEdt(()->{JDialog visible=visible();return visible!=null&&!visible.isAlwaysOnTop()?visible:null;});if(card!=null)break;Thread.sleep(50);}
         assertNotNull(card,"Overlay did not appear");System.out.println("DESKTOP_FIRST_PROMPT_MS="+(System.nanoTime()-started)/1_000_000);return card;
     }
-    @Test void selectPermissionScopesPreviewCancelAndSingleSubmission()throws Exception{
-        var decision=new AtomicReference<ApprovalBroker.Decision>();var handoffs=new AtomicInteger();
-        var request=Profiles.JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("type","live_sql").put("agentName","Synthetic local agents").put("connectionName","Disposable target").put("sql","SELECT COUNT(*) FROM app.items").put("mutation",false).put("expiresAt",System.currentTimeMillis()+300000);
-        request.putObject("selectPermission").put("eligible",true).put("reason","Scoped read").putArray("selectors").addObject().put("connectionId",UUID.randomUUID().toString()).put("level","object").put("database","app").put("schema","app").put("object","items");
-        desktop.show(request,1,decision::set,handoffs::incrementAndGet);
-        JDialog card=null;for(int i=0;i<100;i++){card=onEdt(DesktopApprovalsTest::visible);if(card!=null)break;Thread.sleep(30);}assertNotNull(card);JDialog shown=card;
-        Runnable open=()->{var read=(JButton)components(shown).stream().filter(c->c instanceof JButton b&&b.getText().equals("Allow SELECTs…")).findFirst().orElseThrow();read.doClick();var menu=(JPopupMenu)Arrays.stream(MenuSelectionManager.defaultManager().getSelectedPath()).filter(JPopupMenu.class::isInstance).findFirst().orElseThrow();assertNull(decision.get());((JMenuItem)menu.getComponent(1)).doClick();};
-        for(boolean apply:new boolean[]{false,true}){
-            EventQueue.invokeLater(open);JDialog preview=null;
-            for(int i=0;i<100;i++){preview=onEdt(()->Arrays.stream(Window.getWindows()).filter(w->w instanceof JDialog d&&d.isShowing()&&d.getTitle().equals("Allow SELECTs")).map(w->(JDialog)w).findFirst().orElse(null));if(preview!=null)break;Thread.sleep(20);}
-            assertNotNull(preview);JDialog dialog=preview;
-            onEdt(()->{var controls=components(dialog);var duration=(JComboBox<?>)controls.stream().filter(JComboBox.class::isInstance).findFirst().orElseThrow();assertEquals("This MCP session",duration.getSelectedItem());assertNull(decision.get());
-                ((JButton)controls.stream().filter(c->c instanceof JButton b&&b.getText().equals(apply?"Grant and run":"Cancel")).findFirst().orElseThrow()).doClick();return null;});
-            if(!apply)assertNull(decision.get());
+    static JPopupMenu openMenu(JDialog card,String name){
+        JButton button=(JButton)components(card).stream().filter(c->name.equals(c.getName())).findFirst().orElseThrow();button.doClick();
+        return (JPopupMenu)Arrays.stream(MenuSelectionManager.defaultManager().getSelectedPath()).filter(JPopupMenu.class::isInstance).findFirst().orElseThrow();
+    }
+    static JMenuItem item(JPopupMenu menu,String name){return (JMenuItem)Arrays.stream(menu.getComponents()).filter(c->name.equals(c.getName())).findFirst().orElseThrow(()->new AssertionError(name));}
+    @Test void allowMenuSubmitsTheChosenSelectRuleAndModeMenuTheChosenMode()throws Exception{
+        for(String[] pick:new String[][]{{"approval-allow-menu","approval-allow-select-schema-session","rule","select:schema:session"},{"approval-mode","approval-mode-mode-assisted-connection-session","mode","mode:assisted:connection:session"}}){
+            var decision=new AtomicReference<ApprovalBroker.Decision>();
+            var request=ApprovalCardRenderTest.request("DEV","SELECT id, name FROM public.mcp_test_items",false);
+            desktop.show(request,1,decision::set,()->{});
+            JDialog card=null;for(int i=0;i<100;i++){card=onEdt(DesktopApprovalsTest::visible);if(card!=null)break;Thread.sleep(30);}assertNotNull(card);JDialog shown=card;
+            onEdt(()->{JPopupMenu menu=openMenu(shown,pick[0]);assertNull(decision.get(),"opening a menu decides nothing");item(menu,pick[1]).doClick();return null;});
+            for(int i=0;i<100&&decision.get()==null;i++)Thread.sleep(10);
+            assertEquals(pick[2],decision.get().action());assertEquals(pick[3],decision.get().options().path("choice").asText());assertFalse(decision.get().options().path("confirmed").asBoolean());
         }
-        for(int i=0;i<100&&decision.get()==null;i++)Thread.sleep(10);
-        assertNotNull(decision.get());assertEquals(ReadPermissions.ACTION,decision.get().action());assertEquals("mcp_session",decision.get().options().path("readGrant").path("lifetime").asText());
-        assertEquals("schema",decision.get().options().path("readGrant").path("selectors").get(0).path("level").asText());assertEquals(0,handoffs.get());
     }
     @Test void overlayGeometryDirectConfirmationAndEscapeCleanup()throws Exception{
         var decision=new AtomicReference<ApprovalBroker.Decision>();JDialog card=show("live_sql",false,decision);
@@ -70,57 +67,37 @@ class DesktopApprovalsTest {
         assertEquals("reject",decision.get().action());assertFalse(decision.get().acknowledged());assertNull(onEdt(DesktopApprovalsTest::visible));
     }
     @Test void explicitApprovalButtonsAcknowledgeWithoutCheckbox()throws Exception{
-        for(boolean persistent:new boolean[]{false,true}){
-            var decision=new AtomicReference<ApprovalBroker.Decision>();JDialog card=show("live_sql",persistent,decision);
-            onEdt(()->{
-                var nodes=components(card);assertTrue(nodes.stream().noneMatch(c->c instanceof JCheckBox));assertNull(decision.get());
-                String label=persistent?"Allow selected read access":"Allow once";
-                JButton allow=(JButton)nodes.stream().filter(c->c instanceof JButton b&&b.getText().equals(label)).findFirst().orElseThrow();
-                assertTrue(allow.isEnabled());allow.doClick();return null;
-            });
-            assertEquals(persistent?"always_connection_read":"approve_once",decision.get().action());
-            assertTrue(decision.get().acknowledged());assertNull(onEdt(DesktopApprovalsTest::visible));
-        }
+        var decision=new AtomicReference<ApprovalBroker.Decision>();JDialog card=show("live_sql",false,decision);
+        onEdt(()->{
+            var nodes=components(card);assertTrue(nodes.stream().noneMatch(c->c instanceof JCheckBox));assertNull(decision.get());
+            JButton allow=(JButton)nodes.stream().filter(c->"approval-allow-once".equals(c.getName())).findFirst().orElseThrow();
+            assertTrue(allow.isEnabled());allow.doClick();return null;
+        });
+        assertEquals("approve_once",decision.get().action());
+        assertTrue(decision.get().acknowledged());assertNull(onEdt(DesktopApprovalsTest::visible));
     }
     @Test void splitMenuDoesNotApproveOnOpenAndResetsForEveryRequest()throws Exception{
         record Scenario(String vendor,String sql,boolean session,boolean eligible){}
         for(var scenario:List.of(new Scenario("mysql","CREATE TABLE item(id INT)",true,true),
-                new Scenario("postgresql","SELECT TRUE",true,true),new Scenario("mysql","SELECT FALSE",true,true),
-                new Scenario("postgresql","SELECT TRUE",false,false),new Scenario("h2","SELECT TRUE",true,false),
+                new Scenario("postgresql","SELECT TRUE",true,true),new Scenario("postgresql","SELECT TRUE",false,false),
                 new Scenario("postgresql","SELECT evil()",true,false),new Scenario("mysql","DROP TABLE item",true,false))){
             boolean eligible=scenario.eligible();
             var decision=new AtomicReference<ApprovalBroker.Decision>();
             var r=Profiles.JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("type","live_sql").put("agentName","Synthetic desktop test").put("connectionName","Synthetic reusable target").put("sql",scenario.sql()).put("expiresAt",System.currentTimeMillis()+300000);
             var scope=ReusableOperationTest.scope(scenario.vendor());var op=ReusableOperation.classify(scenario.sql(),scope);
             r.put("mutation",!op.readOnly());r.set("operation",op.json());r.set("permissionScope",scope);r.set("approvalChoices",ApprovalQueue.choices(op,scenario.session()));
+            r.set("allowChoices",ApprovalChoices.allow(op,scenario.session(),null,scope,"Synthetic reusable target",false,false));
             desktop.show(r,0,decision::set,()->{});
             JDialog card=null;for(int i=0;i<100;i++){card=onEdt(DesktopApprovalsTest::visible);if(card!=null)break;Thread.sleep(30);}assertNotNull(card);
             JDialog shown=card;
             onEdt(()->{
-                var nodes=components(shown);JButton once=(JButton)nodes.stream().filter(c->c instanceof JButton b&&"Allow once".equals(b.getText())).findFirst().orElseThrow();
-                assertTrue(once.isEnabled());assertTrue(nodes.stream().noneMatch(JCheckBox.class::isInstance));
-                JButton arrow=(JButton)nodes.stream().filter(c->c instanceof JButton b&&"Reusable approval choices".equals(b.getToolTipText())).findFirst().orElseThrow();
-                arrow.doClick();assertNull(decision.get());
-                JPopupMenu menu=(JPopupMenu)Arrays.stream(MenuSelectionManager.defaultManager().getSelectedPath()).filter(JPopupMenu.class::isInstance).findFirst().orElseThrow();
-                // Menu: the two similar-statement rules, then a separator and the explanation when they are unavailable.
-                assertEquals(eligible?2:4,menu.getComponentCount());for(int i=0;i<2;i++){JMenuItem item=(JMenuItem)menu.getComponent(i);assertEquals(eligible,item.isEnabled());assertFalse(item.getToolTipText().isBlank());}
-                if(!eligible){
-                    JLabel explanation=(JLabel)menu.getComponent(3);
-                    assertEquals("approval-reuse-unavailable",explanation.getName());assertTrue(explanation.isShowing());
-                    String reason=ApprovalPresentation.reusableUnavailable(r);
-                    assertEquals(reason,explanation.getAccessibleContext().getAccessibleDescription());
-                    assertTrue(explanation.getText().replace("<br>"," ").contains(ApprovalPresentation.escape(reason)));
-                    if(!scenario.session()){
-                        var snapshot=new java.awt.image.BufferedImage(menu.getWidth(),menu.getHeight(),java.awt.image.BufferedImage.TYPE_INT_ARGB);
-                        var graphics=snapshot.createGraphics();try{menu.printAll(graphics);}finally{graphics.dispose();}
-                        ImageIO.write(snapshot,"png",Path.of("target","approval-unavailable-menu.png").toFile());
-                    }
-                    assertTrue(menu.getWidth()<500,"Wrap the explanation inside a compact popup: "+menu.getSize()+" "+scenario);
-                }
-                if(eligible)((JMenuItem)menu.getComponent(0)).doClick();else{menu.setVisible(false);JButton deny=(JButton)nodes.stream().filter(c->c instanceof JButton b&&"Deny".equals(b.getText())).findFirst().orElseThrow();deny.doClick();}
+                JPopupMenu menu=openMenu(shown,"approval-allow-menu");assertNull(decision.get());
+                JMenuItem similar=item(menu,"approval-allow-similar-session");assertEquals(eligible,similar.isEnabled(),scenario.toString());
+                if(eligible)similar.doClick();else{menu.setVisible(false);((JButton)components(shown).stream().filter(c->"approval-deny".equals(c.getName())).findFirst().orElseThrow()).doClick();}
                 return null;
             });
-            assertEquals(eligible?"session_similar":"reject",decision.get().action());
+            assertEquals(eligible?"rule":"reject",decision.get().action());
+            if(eligible)assertEquals("similar:session",decision.get().options().path("choice").asText());
         }
     }
     @Test void requestZoomDarkScrollingAndMaximizeRestoreLeaveDecisionControlsUnchanged()throws Exception{

@@ -84,7 +84,7 @@ final class ApprovalBroker implements AutoCloseable {
     private void safeTick(){try{tick();}catch(Exception ignored){/* Failure never grants consent; next tick retries notification only. */}}
     static String revision(JsonNode r){
         ObjectNode copy=((ObjectNode)r).deepCopy();
-        copy.remove(List.of("job","jobId","jobExpired","state","result","approvalChannel","reviewAvailable","deliveryStatus","reviewRevision"));
+        copy.remove(List.of("job","jobId","jobExpired","state","result","approvalChannel","reviewAvailable","deliveryStatus","reviewRevision","currentMode","modeChoices"));
         return Hashes.hash(copy.toString());
     }
     JsonNode pending(String id){
@@ -173,7 +173,9 @@ final class ApprovalBroker implements AutoCloseable {
     synchronized JsonNode decide(String session,String tab,String id,String token,String action,boolean acknowledged,JsonNode options){
         checkLease(session+":"+tab,id,token);
         JsonNode result=requests.decide(session,id,action,acknowledged,options);
-        finish(id);return decorate(result);
+        // A mode change that does not cover this request leaves the prompt open (same lease) showing the new mode.
+        if(result.path("state").asText().equals("awaiting_approval"))signal();else finish(id);
+        return decorate(result);
     }
     private void finish(String id){deliveries.remove(id);if(desktopId.equals(id)){desktopId="";desktop.dismiss();}signal();wake();}
     synchronized void forgetSession(String session){restrictedSessions.remove(session);tabs.values().removeIf(p->{if(!p.session.equals(session))return false;p.streams.forEach(q->offer(q,"closed"));return true;});prune();signal();}
@@ -212,7 +214,11 @@ final class ApprovalBroker implements AutoCloseable {
     private void desktopDecision(String id,String token,Decision decision){
         synchronized(this){
             try{checkLease("desktop",id,token);JsonNode r=pending(id);
-                requests.decide("desktop",id,decision.action(),decision.acknowledged(),decision.options());finish(id);
+                JsonNode result=requests.decide("desktop",id,decision.action(),decision.acknowledged(),decision.options());
+                if(result.path("state").asText().equals("awaiting_approval")){
+                    // Mode changed without covering it: show the prompt again, now with the new mode.
+                    desktopId="";Delivery d=deliveries.get(id);if(d!=null){d.owner="";d.token="";d.leaseUntil=0;d.state="pending";}signal();wake();
+                }else finish(id);
             }catch(Exception e){desktopId="";desktop.dismiss();Delivery d=deliveries.get(id);if(d!=null){d.owner="";d.leaseUntil=0;d.state="delivery_failed";if(decision.action().equals(ReadPermissions.ACTION)&&decision.options().path("readGrant").isObject()){d.readDraft=decision.options().path("readGrant").deepCopy();d.readError="Permission could not be applied. Your draft is retained; review the targets and try again.";}}}
         }
     }

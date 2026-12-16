@@ -27,6 +27,12 @@ final class ReadPermissions {
         ArrayNode checked=policy.putArray("selectors");Set<String> unique=new HashSet<>();
         for(JsonNode s:selectors){
             fields(s,Set.of("connectionId","level","database","schema","object"));
+            if(s.path("level").asText().equals("all")){
+                // Every connection with verified reads, for this session only.
+                if(s.size()!=1)throw new IllegalArgumentException("Every-connection scope takes no other fields");
+                if(!lifetime.equals("mcp_session"))throw new IllegalArgumentException("SELECTs on every connection last for this session only");
+                ObjectNode v=Profiles.JSON.createObjectNode().put("level","all");if(!unique.add(v.toString()))throw new IllegalArgumentException("Duplicate permission target");checked.add(v);continue;
+            }
             String connection=Profiles.text(s,"connectionId",36),level=Profiles.text(s,"level",20);ObjectNode profile=profiles.get(connection);
             String vendor=profile.path("templateId").asText();if(!ReadQueries.VENDORS.contains(vendor))throw new IllegalArgumentException("This connection has no verified SELECT permission adapter");
             if(!Set.of("connection","database","schema","object").contains(level))throw new IllegalArgumentException("Unknown permission scope");
@@ -50,11 +56,12 @@ final class ReadPermissions {
         List<ObjectNode> out=new ArrayList<>();for(ObjectNode p:store.readEntries(principal))if(p.path("enabled").asBoolean()&&(!p.has("session")||p.path("session").asText().equals(session)))out.add(p);return out;
     }
     private boolean current(JsonNode selector,JsonNode scope){
+        if(selector.path("level").asText().equals("all"))return ReadQueries.VENDORS.contains(scope.path("vendor").asText());
         if(!selector.path("connectionId").equals(scope.path("connectionId")))return false;
         try{return selector.path("profileRevision").asText().equals(Hashes.revision(profiles.get(selector.path("connectionId").asText())));}catch(IllegalArgumentException removed){return false;}
     }
     static boolean covers(JsonNode selector,ReadQueries.Relation relation){
-        String level=selector.path("level").asText();if(level.equals("connection"))return true;
+        String level=selector.path("level").asText();if(level.equals("connection")||level.equals("all"))return true;
         if(!selector.path("database").asText().equals(relation.database()))return false;
         if(level.equals("database"))return true;
         if(!selector.path("schema").asText().equals(relation.schema()))return false;
@@ -79,7 +86,7 @@ final class ReadPermissions {
         for(JsonNode used:proof){
             ObjectNode p=current.stream().filter(v->v.path("id").equals(used.path("id"))).findFirst().orElseThrow(()->new SecurityException("SELECT permission revoked"));
             if(!p.path("enabled").asBoolean()||p.path("revision").asLong()!=used.path("revision").asLong()||p.has("session")&&!p.path("session").asText().equals(session))throw new SecurityException("SELECT permission changed; request authorization again");
-            for(JsonNode s:p.path("selectors"))if(!s.path("profileRevision").asText().equals(Hashes.revision(profiles.get(s.path("connectionId").asText()))))throw new SecurityException("Permission connection changed");
+            for(JsonNode s:p.path("selectors"))if(!s.path("level").asText().equals("all")&&!s.path("profileRevision").asText().equals(Hashes.revision(profiles.get(s.path("connectionId").asText()))))throw new SecurityException("Permission connection changed");
         }
     }
     void used(String principal,JsonNode proof,String operation){for(JsonNode p:proof)store.auditUse(p.path("id").asText()+":"+p.path("revision").asLong(),principal,operation);store.touchReads(principal,proof);}

@@ -132,12 +132,17 @@ export function connectionEditor({api,toast,saved,csrf}) {
     notes.addEventListener('input',()=>changed());notesLabel.append(notes);general.append(notesLabel);assignment.notes=notes;
     const blockLabel=el('label',null,'checkbox-row');const block=el('input');block.type='checkbox';block.id='ce-readOnly';block.checked=!!profile?.readOnly;
     block.addEventListener('change',()=>changed());const blockText=el('span',null,'checkbox-text');blockText.append(el('strong','Block all writes'),el('small','Agents can only read on this connection; nothing else is prompted.','muted'));blockLabel.append(block,blockText);general.append(blockLabel);assignment.readOnly=block;
+    // How long Assisted Approvals / Full Access chosen in a prompt last on this connection (never sent to agents).
+    const lifetimeLabel=el('label','Approval modes last');const lifetime=el('select');lifetime.id='ce-approvalModeLifetime';
+    for(const [value,text] of [['mcp_session','This agent session only (default)'],['until_revoked','Until revoked']]){const o=el('option',text);o.value=value;lifetime.append(o);}
+    lifetime.value=profile?.approvalModeLifetime==='until_revoked'?'until_revoked':'mcp_session';lifetime.addEventListener('change',()=>changed());
+    lifetimeLabel.append(lifetime,el('small','How long an Assisted Approvals or Full Access mode chosen in an approval prompt lasts here. Saving any change to this connection removes its existing modes and rules.','muted'));general.append(lifetimeLabel);assignment.approvalModeLifetime=lifetime;
     general.append(el('small','Agents see the connection name, environment, engine and notes — never the URL, host, username or credentials. Writes are reviewed in an approval prompt unless blocked here.','muted'));
   }
   function withAssignment(result){
     if(!assignment.repositoryId)return result;
     result.repositoryId=assignment.repositoryId.value;result.environment=assignment.environment.value;
-    result.defaultSchema=assignment.defaultSchema.value.trim();result.notes=assignment.notes.value.trim();result.readOnly=assignment.readOnly.checked;
+    result.defaultSchema=assignment.defaultSchema.value.trim();result.notes=assignment.notes.value.trim();result.readOnly=assignment.readOnly.checked;result.approvalModeLifetime=assignment.approvalModeLifetime.value;
     if(!result.repositoryId)throw new Error('Choose the repository this connection belongs to.');
     if(!result.environment)throw new Error('Choose the environment (DEV, TEST, STAGE or PROD).');
     return result;
