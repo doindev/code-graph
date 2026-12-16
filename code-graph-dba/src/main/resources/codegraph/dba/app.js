@@ -129,30 +129,40 @@ $('browse-add').onclick=()=>{
 };
 
 // ---- Permissions ------------------------------------------------------------------------------
-function describeRule(policy){
+function describeRule(policy,names=new Map()){
   const scope=policy.scope??{};
-  const target=[scope.connectionName||scope.connectionId,scope.database,scope.schema].filter(Boolean).join(' · ');
-  const kind={always_exact:'Always allow (exact statement)',session_exact:'Always allow this session (exact statement)',always_similar:'Always allow similar statements',session_similar:'Similar statements this session',session_bypass:'Bypass approvals (every request)'}[policy.action]||policy.action;
+  const target=[scope.connectionName||names.get(scope.connectionId)||scope.connectionId,scope.database,scope.schema].filter(Boolean).join(' · ');
+  // Saved statement rules record how they match and how long they last, not the button that created them.
+  const action=policy.action||(policy.match==='exact'?(policy.lifetime==='mcp_session'?'session_exact':'always_exact'):policy.match==='category'?(policy.lifetime==='mcp_session'?'session_similar':'always_similar'):'');
+  const kind={always_exact:'Always allow (exact statement)',session_exact:'Always allow this session (exact statement)',always_similar:'Always allow similar statements',session_similar:'Similar statements this session',session_bypass:'Bypass approvals (every request)'}[action]||action||'Statement rule';
   return {kind,target,what:policy.action==='session_bypass'?'All requests from this agent session':policy.statement||policy.category||policy.operation?.category||''};
 }
 async function loadPermissions(){
   const list=$('permission-list');list.replaceChildren();
   const agents=await api('/agents');
+  // Rules store connection ids; show names.
+  const names=new Map();
+  try{const all=await api('/repositories');for(const c of [...(all.repositories??[]).flatMap(r=>r.connections??[]),...(all.unassigned??[])])names.set(c.id,c.name);}catch{}
+  const named=selectors=>(selectors??[]).map(s=>({...s,connectionName:s.connectionName||names.get(s.connectionId)}));
   for(const agent of agents){
     const permissions=await api('/agents/'+agent.id+'/permissions');
-    let sessions=[];try{sessions=await api('/agents/'+agent.id+'/read-sessions');}catch{}
-    const rules=[...(permissions.reusablePolicies??[]).map(p=>({type:'statement',p})),...(permissions.readPolicies??[]).map(p=>({type:'select',p})),...(Array.isArray(sessions)?sessions:[]).map(p=>({type:'select',p,session:true}))];
+    // Remembered rules hold statement rules and SELECT permissions alike; readPolicies are older connection-wide read rules.
+    const remembered=permissions.reusablePolicies??[];
+    const rules=[...remembered.filter(p=>p.kind!=='select_read').map(p=>({type:'statement',p})),...remembered.filter(p=>p.kind==='select_read').map(p=>({type:'select',p})),...(permissions.readPolicies??[]).map(p=>({type:'legacy',p}))];
     const card=el('article',null,'permissions');card.append(el('h2',agent.trustedLocal?'All local agents':agent.name||agent.id));
     if(!rules.length){card.append(el('p','No remembered permissions. Choose “Always allow” or “Always allow this session” in an approval prompt to add one.','muted'));list.append(card);continue;}
     const table=el('table',null,'data');table.append(el('thead'));table.tHead.innerHTML='<tr><th>Rule</th><th>Target</th><th>Statement / scope</th><th>Lifetime</th><th>Created</th><th></th></tr>';
     const body=el('tbody');
-    for(const {type,p,session} of rules){
+    const lifetime=p=>p.lifetime==='mcp_session'?(p.sessionLabel?'Session '+p.sessionLabel:'This session'):'Until revoked';
+    for(const {type,p} of rules){
       const tr=el('tr');if(p.enabled===false)tr.className='disabled';
-      if(type==='statement'){const d=describeRule(p);tr.append(el('td',d.kind),el('td',d.target),el('td',d.what,'sql'),el('td',p.sessionLabel?'Session '+p.sessionLabel:p.action?.startsWith('session')?'This session':'Until revoked'),el('td',when(p.createdAt)));}
-      else tr.append(el('td','SELECT permission'),el('td',''),el('td',readGrantSummary(p),'sql'),el('td',session||p.lifetime==='mcp_session'?'This session':'Until revoked'),el('td',when(p.createdAt)));
+      if(type==='statement'){const d=describeRule(p,names);tr.append(el('td',d.kind),el('td',d.target),el('td',d.what,'sql'),el('td',lifetime(p)),el('td',when(p.createdAt)));}
+      else if(type==='select'){const selectors=named(p.selectors);const targets=[...new Set(selectors.map(s=>s.connectionName||s.connectionId).filter(Boolean))].join(', ');tr.append(el('td','SELECT permission'),el('td',targets),el('td',readGrantSummary({selectors}),'sql'),el('td',lifetime(p)),el('td',when(p.createdAt)));}
+      else tr.append(el('td','Read access (older rule)'),el('td',p.connectionName||names.get(p.connectionId)||p.connectionId||''),el('td',[p.capability==='*'?'all reads':p.capability,p.scope].filter(Boolean).join(' · '),'sql'),el('td','Until revoked'),el('td',when(p.createdAt)));
       const actions=el('td',null,'actions');
       if(p.id){
-        if(!session)actions.append(button(p.enabled===false?'Enable':'Disable',async()=>{await api('/agents/'+agent.id+'/policies/'+p.id,'PATCH',{enabled:p.enabled===false});await loadPermissions();}));
+        // Older rules can only be revoked; remembered rules can also be paused.
+        if(type!=='legacy')actions.append(button(p.enabled===false?'Enable':'Disable',async()=>{await api('/agents/'+agent.id+'/policies/'+p.id,'PATCH',{enabled:p.enabled===false});await loadPermissions();}));
         actions.append(button('Revoke',async()=>{if(!confirm('Revoke this permission? Matching requests will prompt again.'))return;await api('/agents/'+agent.id+'/policies/'+p.id,'DELETE');await loadPermissions();},{cls:'danger'}));
       }
       tr.append(actions);body.append(tr);
