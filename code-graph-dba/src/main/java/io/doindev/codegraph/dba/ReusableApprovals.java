@@ -20,6 +20,9 @@ final class ReusableApprovals implements AutoCloseable {
     static boolean sessionScoped(String action) { return SESSION.equals(action) || SESSION_EXACT.equals(action); }
     /** Bypass approvals: every request from one MCP session runs without a prompt until it ends or is revoked. */
     static final String BYPASS = "session_bypass";
+    /** How far a bypass reaches: its connection, database and schema; its whole connection; or the whole session. */
+    static final String BYPASS_TARGET = "target", BYPASS_CONNECTION = "connection", BYPASS_SESSION = "session";
+    static final List<String> BYPASS_LEVELS = List.of(BYPASS_TARGET, BYPASS_CONNECTION, BYPASS_SESSION);
     private final Path file;
     private final byte[] key;
     private final LongSupplier clock;
@@ -72,29 +75,51 @@ final class ReusableApprovals implements AutoCloseable {
         else { ArrayNode next = persistent.deepCopy(); next.add(policy); save(next); persistent = next; }
         return publicPolicy(policy);
     }
-    /** Turns on Bypass approvals for a live MCP session; idempotent. Never persisted: it ends with the session. */
-    synchronized ObjectNode bypass(String principal, String session) {
+    /**
+     * Turns on Bypass approvals for one target (see {@link BypassScope}) in a live MCP session; idempotent per
+     * target. Never persisted: it ends with the session.
+     */
+    synchronized ObjectNode bypass(String principal, String session, JsonNode target, String connectionName, String level) {
         if (session == null || !sessions.alive(session, principal)) throw new IllegalArgumentException("Bypass approvals needs a live MCP session; use Allow once");
+        if (!BYPASS_LEVELS.contains(level)) throw new IllegalArgumentException("Unknown Bypass approvals scope: " + level);
         reap();
-        for (JsonNode p : temporary) if (bypasses(p, principal, session)) return publicPolicy(p);
+        for (JsonNode p : temporary) if (bypasses(p, principal, session) && p.path("level").asText().equals(level) && covers(p, target, false, false)) return publicPolicy(p);
         if (persistent.size() + temporary.size() >= 1024) throw new IllegalArgumentException("Reusable policy limit reached; revoke unused permissions");
         ObjectNode policy = Profiles.JSON.createObjectNode().put("id", UUID.randomUUID().toString()).put("agentId", principal)
                 .put("identity", AgentAccess.TRUSTED_LOCAL_ID.equals(principal) ? "Trusted local agents" : principal)
-                .put("kind", BYPASS).put("action", BYPASS).put("match", "all").put("lifetime", "mcp_session")
+                .put("kind", BYPASS).put("action", BYPASS).put("match", level).put("level", level).put("lifetime", "mcp_session")
                 .put("enabled", true).put("createdAt", clock.getAsLong()).put("lastUsedAt", 0L).put("session", session);
+        ObjectNode scope = policy.putObject("scope");
+        if (!level.equals(BYPASS_SESSION)) scope.put("connectionId", target.path("connectionId").asText()).put("connectionName", connectionName);
+        if (level.equals(BYPASS_TARGET)) for (String key : List.of("database", "schema")) if (target.has(key)) scope.put(key, target.path(key).asText());
         temporary.add(policy);
         return publicPolicy(policy);
     }
-    /** The active bypass for this session (marking it used), or null. */
-    synchronized ObjectNode bypassing(String principal, String session) {
+    /**
+     * The active bypass in this session that covers the target (marking it used), or null. With wholeConnection,
+     * any bypass on the target's connection covers it (connection tests). namesOther: the SQL names a table in
+     * another database or schema, which a bypass limited to the target never covers.
+     */
+    synchronized ObjectNode bypassing(String principal, String session, JsonNode target, boolean wholeConnection, boolean namesOther) {
         reap(); if (session == null || !sessions.alive(session, principal)) return null;
-        for (JsonNode p : temporary) if (bypasses(p, principal, session)) { ((ObjectNode)p).put("lastUsedAt", clock.getAsLong()); return publicPolicy(p); }
+        for (JsonNode p : temporary) if (bypasses(p, principal, session) && covers(p, target, wholeConnection, namesOther)) { ((ObjectNode)p).put("lastUsedAt", clock.getAsLong()); return publicPolicy(p); }
         return null;
     }
     synchronized void requireBypass(String id, String principal, String session) {
         reap();
         for (JsonNode p : temporary) if (p.path("id").asText().equals(id) && bypasses(p, principal, session)) return;
         throw new SecurityException("Bypass approvals was turned off or its MCP session ended");
+    }
+    private static boolean covers(JsonNode policy, JsonNode target, boolean wholeConnection, boolean namesOther) {
+        String level = policy.path("level").asText(BYPASS_TARGET);
+        if (level.equals(BYPASS_SESSION)) return true;
+        JsonNode scope = policy.path("scope");
+        if (!scope.path("connectionId").asText().equals(target.path("connectionId").asText())) return false;
+        if (wholeConnection || level.equals(BYPASS_CONNECTION)) return true;
+        if (namesOther) return false;
+        for (String key : List.of("database", "schema"))
+            if (!scope.path(key).asText("").equalsIgnoreCase(target.path(key).asText(""))) return false;
+        return true;
     }
     private static boolean bypasses(JsonNode p, String principal, String session) {
         return BYPASS.equals(p.path("kind").asText()) && p.path("enabled").asBoolean() && p.path("agentId").asText().equals(principal)

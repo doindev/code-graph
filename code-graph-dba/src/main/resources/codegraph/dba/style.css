@@ -120,3 +120,4 @@ dialog input,dialog textarea,.connection-editor input,.connection-editor textare
 
 /* Scan monitoring uses the viewport and keeps long operational details scrollable. */
 
+.approval-bypass-split .approval-choice-menu:not([hidden]) { left: auto; right: 0; }

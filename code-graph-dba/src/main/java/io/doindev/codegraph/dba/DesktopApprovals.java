@@ -196,9 +196,19 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
             persistent.addActionListener(e->resolve(r.has("projectId")?"always_binding_read":"always_connection_read",true));actions.add(persistent);
         }
         if(r.path("bypassAvailable").asBoolean()){
+            // The button covers this connection, database and schema; its menu widens that to the connection or the whole session.
+            String connection=r.path("connectionName").asText(r.path("target").path("connectionName").asText("this connection")),target=r.path("bypassTarget").asText(connection);
             JButton bypass=ApprovalStyle.button("Bypass approvals",ApprovalStyle.Kind.SECONDARY);bypass.setName("approval-bypass");
-            bypass.setToolTipText("Approve this request and every other request from this agent session without asking, until the session ends");
-            bypass.getAccessibleContext().setAccessibleDescription(bypass.getToolTipText());bypass.addActionListener(e->resolve(ReusableApprovals.BYPASS,true));actions.add(bypass);
+            bypass.setToolTipText("Approve this request and every later request from this agent session to "+target+" without asking, until the session ends");
+            bypass.getAccessibleContext().setAccessibleDescription(bypass.getToolTipText());bypass.addActionListener(e->resolve(ReusableApprovals.BYPASS,true,bypassScope(ReusableApprovals.BYPASS_TARGET)));actions.add(bypass);
+            JButton wider=ApprovalStyle.button("▾",ApprovalStyle.Kind.SECONDARY);wider.setName("approval-bypass-scope");wider.setToolTipText("Bypass approvals scope");wider.getAccessibleContext().setAccessibleName("Bypass approvals scope");
+            JPopupMenu scopes=ApprovalStyle.menu();
+            String[][] items={{ReusableApprovals.BYPASS_TARGET,"This database and schema","Every later request to "+target+"; statements naming another schema still ask"},
+                {ReusableApprovals.BYPASS_CONNECTION,"This connection","Every later request to any database or schema on "+connection},
+                {ReusableApprovals.BYPASS_SESSION,"Everything in this agent session","Every later request from this agent session, on every connection"}};
+            for(String[] item:items){JMenuItem choice=ApprovalStyle.item(item[1],item[2]);choice.setName("approval-bypass-"+item[0]);choice.setToolTipText(item[2]);
+                choice.getAccessibleContext().setAccessibleDescription(item[2]);choice.addActionListener(e->resolve(ReusableApprovals.BYPASS,true,bypassScope(item[0])));scopes.add(choice);}
+            wider.addActionListener(e->ApprovalStyle.showAbove(scopes,wider,true));wider.putClientProperty("approval.popup",scopes);actions.add(wider);
         }
         actions.add(once);
         decisions.add(actions,BorderLayout.CENTER);
@@ -229,6 +239,7 @@ final class DesktopApprovals implements ApprovalBroker.Desktop {
         var grant=Profiles.JSON.createObjectNode().put("lifetime",duration.getSelectedIndex()==0?"mcp_session":"until_revoked");grant.set("selectors",selectors);
         var options=Profiles.JSON.createObjectNode();options.set("readGrant",grant);resolve(ReadPermissions.ACTION,true,options);
     }
+    private static JsonNode bypassScope(String level){return Profiles.JSON.createObjectNode().put("bypassScope",level);}
     private void resolve(String action,boolean acknowledged){resolve(action,acknowledged,Profiles.JSON.createObjectNode());}
     private void resolve(String action,boolean acknowledged,JsonNode options){if(resolving)return;resolving=true;Consumer<ApprovalBroker.Decision> callback=decision;disposeWindows();if(callback!=null)callback.accept(new ApprovalBroker.Decision(action,acknowledged,options));}
     public void dismiss(){if(Boolean.TRUE.equals(usable)||card!=null||backdrop!=null)EventQueue.invokeLater(this::disposeWindows);}

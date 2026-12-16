@@ -22,7 +22,7 @@ final class ApprovalQueue implements AutoCloseable {
     private IntSupplier otherCount=()->0;
     static final class Request{
         final ObjectNode value;final String principal;final AutoCloseable hold;String state="awaiting_approval",jobId="";boolean released,admitted;
-        String mcpSession,policyId,bypassId; ReadQueries.Analysis readAnalysis; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
+        String mcpSession,policyId,bypassId; ObjectNode bypassTarget; boolean bypassCovers; ReadQueries.Analysis readAnalysis; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
         List<UnitCover> unitCover;
         Request(ObjectNode v,String p,AutoCloseable h){value=v;principal=p;hold=h;}
         synchronized void release(){if(!released){released=true;try{hold.close();}catch(Exception ignored){}}}
@@ -79,6 +79,9 @@ final class ApprovalQueue implements AutoCloseable {
         value.put("identityNotice",agents.isTrustedLocal(principal)?"Persistent grants are shared by Trusted local agents. Session grants apply only to this logical MCP session.":"Permissions belong to this agent identity; temporary grants apply only to this logical MCP session.");
         value.set("approvalChoices",choices(operation,mcpSession!=null&&reusable.sessions.alive(mcpSession,principal)));
         value.put("bypassAvailable",mcpSession!=null&&reusable.sessions.alive(mcpSession,principal));
+        ObjectNode bypassTarget=BypassScope.sql(permissionScope);value.put("bypassTarget",BypassScope.label(p.path("name").asText(),bypassTarget));
+        // A statement naming a table in another database or schema is never covered by a bypass on this target.
+        boolean bypassCovers=BypassScope.outside(sql,bypassTarget).isEmpty();
         boolean verifiedRead=false;try{SqlReadGuard.validate(sql);verifiedRead=Set.of("postgresql","h2","mysql","mariadb").contains(p.path("templateId").asText());}catch(IllegalArgumentException ignored){}value.put("eligiblePersistentRead",verifiedRead).put("readCapability","query");
         value.put("scopeNotice","Standalone connection: use the saved connection's configured database and schema. No project is required. Review every referenced target; qualified SQL and routines may affect other objects allowed by the database account.");
         value.put("transactionNotice","Rollback depends on the database and statement. DDL, explicit commits, routines and external effects may commit independently. Unknown outcomes are never automatically replayed.");
@@ -105,9 +108,9 @@ final class ApprovalQueue implements AutoCloseable {
             unitCover=coverUnits(principal,mcpSession,value,permissionScope,sql);
             if(unitCover==null){ArrayNode coverage=statementCoverage(principal,mcpSession,value,permissionScope,sql);if(coverage.size()>1)value.set("statementCoverage",coverage);}
         }
-        ObjectNode bypass=agents.authorization.automatic?null:reusable.bypassing(principal,mcpSession);
+        ObjectNode bypass=agents.authorization.automatic?null:reusable.bypassing(principal,mcpSession,bypassTarget,false,!bypassCovers);
         if(requireReusableRead&&!agents.authorization.automatic&&bypass==null&&(matched==null&&readProof==null))throw new SecurityException("No reusable read permission matches; enable an approval channel to review this request");
-        Request r=new Request(value,principal,()->{});r.mcpSession=mcpSession;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;if(initialize!=null)initialize.accept(r);
+        Request r=new Request(value,principal,()->{});r.mcpSession=mcpSession;r.bypassTarget=bypassTarget;r.bypassCovers=bypassCovers;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;if(initialize!=null)initialize.accept(r);
         hash=Hashes.hash(hash);value.put("requestHash",hash);
         String duplicate;try{duplicate=ledger.lookup(principal,mcpSession,requestId,hash);}catch(RuntimeException invalid){r.release();throw invalid;}
         if(duplicate!=null){r.release();Request previous=requests.get(duplicate);if(previous==null)throw new IllegalArgumentException("Request result expired; operation will not be replayed (request "+duplicate+")");return status(previous,false);}
@@ -206,13 +209,13 @@ final class ApprovalQueue implements AutoCloseable {
         }
     }
     /** Runs like Allow once; the bypass is checked again right before execution, so turning it off stops queued work. */
-    private void useBypass(Request r,JsonNode policy){r.bypassId=policy.path("id").asText();AgentAuthorization.bypassed(r.value);}
-    /** Approves the requests still waiting from sessions that now bypass approvals (requests made before the choice). */
+    private void useBypass(Request r,JsonNode policy){r.bypassId=policy.path("id").asText();AgentAuthorization.bypassed(r.value,policy);}
+    /** Approves the requests still waiting that a bypass now covers (requests made before the choice). */
     synchronized void applyBypass(){
         reap();
         for(Request r:List.copyOf(requests.values())){
             if(!r.state.equals("awaiting_approval"))continue;
-            ObjectNode bypass=reusable.bypassing(r.principal,r.mcpSession);if(bypass==null)continue;
+            ObjectNode bypass=reusable.bypassing(r.principal,r.mcpSession,r.bypassTarget,false,!r.bypassCovers);if(bypass==null)continue;
             try{validate(r);}catch(RuntimeException stale){continue;} // changed connection or ended session: leave it for review or expiry
             useBypass(r,bypass);
             try{submit(r,"session_bypass");}catch(RuntimeException failed){/* submit marked it failed_to_submit */}
@@ -260,7 +263,7 @@ final class ApprovalQueue implements AutoCloseable {
         }
         if(action.equals(ReusableApprovals.BYPASS)){
             if(!acknowledged)throw new IllegalArgumentException("An explicit human approval decision is required");
-            validate(r);ObjectNode bypass=reusable.bypass(r.principal,r.mcpSession);
+            validate(r);ObjectNode bypass=reusable.bypass(r.principal,r.mcpSession,r.bypassTarget,r.value.path("connectionName").asText(),options.path("bypassScope").asText(ReusableApprovals.BYPASS_TARGET));
             record(r,"authorized_session_bypass",session);useBypass(r,bypass);submit(r,session);return status(r,true);
         }
         if(!action.equals("approve_once"))throw new IllegalArgumentException("Use the scoped reusable approval choices; legacy SQL grants cannot be created by a new approval");

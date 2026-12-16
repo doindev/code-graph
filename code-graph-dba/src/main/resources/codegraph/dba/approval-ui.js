@@ -47,8 +47,24 @@ export function installApprovalUI({api,button,only=null}){
       // The common choices are buttons; similar-statement rules stay in the menu.
       const primary=['session_exact','always_exact'];
       for(const choice of (request.approvalChoices||[]).filter(c=>primary.includes(c.action))){const b=el('button',choice.label);b.title=choice.reason;b.disabled=!choice.enabled;b.onclick=safely(()=>decide(choice.action));actions.append(b);}
-      // Approves this request and every other one from the same agent session, until it ends or is revoked in Permissions.
-      if(request.bypassAvailable){const bypass=el('button','Bypass approvals','approval-bypass');bypass.title='Approve this request and every other request from this agent session without asking, until the session ends. Turn it off under Permissions.';bypass.onclick=safely(()=>decide('session_bypass'));actions.append(bypass);}
+      // Bypass approvals: the button covers this connection, database and schema; its menu widens that to the
+      // whole connection or to every request in this agent session. It lasts until the session ends or is revoked.
+      if(request.bypassAvailable){
+        const connection=request.connectionName||request.target?.connectionName||'this connection',target=request.bypassTarget||connection;
+        const scopes=[
+          {scope:'target',label:`This database and schema (${target})`,title:`Every later request from this agent session to ${target}. Statements that name another database or schema still ask.`},
+          {scope:'connection',label:`This connection (${connection})`,title:`Every later request from this agent session to any database or schema on ${connection}.`},
+          {scope:'session',label:'Everything in this agent session',title:'Every later request from this agent session, on every connection, without asking.'}];
+        const split=el('span',undefined,'approval-split approval-bypass-split'),main=el('button','Bypass approvals','approval-bypass'),arrow=el('button','▾','approval-bypass'),menu=el('div',undefined,'approval-choice-menu');
+        main.title=`Approve this request and ${scopes[0].title[0].toLowerCase()+scopes[0].title.slice(1)} Until the session ends; turn it off under Permissions. Use ▾ for a wider bypass.`;main.onclick=safely(()=>decide('session_bypass',{bypassScope:'target'}));
+        arrow.title='Bypass approvals scope';arrow.setAttribute('aria-label',arrow.title);arrow.setAttribute('aria-haspopup','menu');arrow.setAttribute('aria-expanded','false');menu.setAttribute('role','menu');menu.hidden=true;
+        const dismiss=()=>{menu.hidden=true;arrow.setAttribute('aria-expanded','false');};
+        for(const s of scopes){const item=el('button',s.label);item.setAttribute('role','menuitem');item.dataset.bypassScope=s.scope;item.title=s.title;item.onclick=safely(async()=>{dismiss();await decide('session_bypass',{bypassScope:s.scope});});menu.append(item);}
+        arrow.onclick=()=>{menu.hidden=!menu.hidden;arrow.setAttribute('aria-expanded',String(!menu.hidden));if(!menu.hidden)menu.querySelector('button')?.focus();};
+        split.addEventListener('keydown',event=>{if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();dismiss();arrow.focus();}else if(['ArrowDown','ArrowUp'].includes(event.key)&&!menu.hidden){event.preventDefault();const items=[...menu.querySelectorAll('button')];const i=items.indexOf(document.activeElement);items[(i+(event.key==='ArrowDown'?1:items.length-1))%items.length].focus();}});
+        split.addEventListener('focusout',event=>{if(!split.contains(event.relatedTarget))dismiss();});
+        split.append(main,arrow,menu);actions.append(split);
+      }
       const secondary=(request.approvalChoices||[]).filter(c=>c.action!=='approve_once'&&!primary.includes(c.action));
       if(secondary.length){
         request={...request,approvalChoices:secondary};

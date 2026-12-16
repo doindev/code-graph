@@ -131,11 +131,12 @@ $('browse-add').onclick=()=>{
 // ---- Permissions ------------------------------------------------------------------------------
 function describeRule(policy,names=new Map()){
   const scope=policy.scope??{};
-  const target=[scope.connectionName||names.get(scope.connectionId)||scope.connectionId,scope.database,scope.schema].filter(Boolean).join(' · ');
+  const bypass=policy.action==='session_bypass'?(policy.level||'target'):null;
+  const target=bypass==='session'?'Every connection':[scope.connectionName||names.get(scope.connectionId)||scope.connectionId,scope.database,scope.schema].filter(Boolean).join(' · ');
   // Saved statement rules record how they match and how long they last, not the button that created them.
   const action=policy.action||(policy.match==='exact'?(policy.lifetime==='mcp_session'?'session_exact':'always_exact'):policy.match==='category'?(policy.lifetime==='mcp_session'?'session_similar':'always_similar'):'');
-  const kind={always_exact:'Always allow (exact statement)',session_exact:'Always allow this session (exact statement)',always_similar:'Always allow similar statements',session_similar:'Similar statements this session',session_bypass:'Bypass approvals (every request)'}[action]||action||'Statement rule';
-  return {kind,target,what:policy.action==='session_bypass'?'All requests from this agent session':policy.statement||policy.category||policy.operation?.category||''};
+  const kind={always_exact:'Always allow (exact statement)',session_exact:'Always allow this session (exact statement)',always_similar:'Always allow similar statements',session_similar:'Similar statements this session',session_bypass:{target:'Bypass approvals (database and schema)',connection:'Bypass approvals (connection)',session:'Bypass approvals (whole session)'}[bypass]}[action]||action||'Statement rule';
+  return {kind,target,what:bypass?{target:'All requests to this database and schema from this agent session',connection:'All requests to this connection from this agent session',session:'All requests from this agent session'}[bypass]:policy.statement||policy.category||policy.operation?.category||''};
 }
 async function loadPermissions(){
   const list=$('permission-list');list.replaceChildren();

@@ -33,7 +33,10 @@ class AgentCallsTest {
                 if (!shown.add(id)) return;
                 prompts.incrementAndGet();
                 String action = decisions.poll();
-                if (action != null) CompletableFuture.runAsync(() -> decide.accept(new ApprovalBroker.Decision(action, true)));
+                // "session_bypass:connection" answers with Bypass approvals at that scope.
+                if (action != null) CompletableFuture.runAsync(() -> decide.accept(action.contains(":")
+                        ? new ApprovalBroker.Decision(action.substring(0, action.indexOf(':')), true, Profiles.JSON.createObjectNode().put("bypassScope", action.substring(action.indexOf(':') + 1)))
+                        : new ApprovalBroker.Decision(action, true)));
                 else held = decide;
             }
             public void dismiss() {}
@@ -144,6 +147,88 @@ class AgentCallsTest {
         JsonNode afterRevoke = call("dba_execute", sql("SELECT 1"));
         assertEquals("approved", afterRevoke.path("approval").path("decision").asText(), afterRevoke.toPrettyString());
         assertEquals(3, prompts.get(), "revoking the bypass brings the prompt back");
+    }
+
+    @Test void bypassApprovalsCoversOnlyItsConnectionDatabaseAndSchema() throws Exception {
+        decisions.add("approve_once");
+        assertEquals("ok", call("dba_execute", sql("CREATE SCHEMA OTHER")).path("status").asText());
+        decisions.add(ReusableApprovals.BYPASS);
+        JsonNode created = call("dba_execute", sql("CREATE TABLE PUBLIC.B(ID INT)"));
+        assertEquals("ok", created.path("status").asText(), created.toPrettyString());
+        assertEquals(2, prompts.get());
+        JsonNode same = call("dba_execute", sql("INSERT INTO B VALUES (1)"));
+        assertEquals(AgentAuthorization.BYPASS_REASON, same.path("approval").path("rule").asText(), same.toPrettyString());
+        assertEquals(2, prompts.get(), "the same connection, database and schema runs without asking");
+
+        decisions.add("approve_once");
+        JsonNode otherSchema = call("dba_execute", sql("CREATE TABLE T(ID INT)").put("schema", "OTHER"));
+        assertEquals("approved", otherSchema.path("approval").path("decision").asText(), otherSchema.toPrettyString());
+        assertEquals(3, prompts.get(), "another schema on the same connection asks");
+
+        for (String named : List.of("SELECT ID FROM OTHER.T", "INSERT INTO PUBLIC.B SELECT ID FROM OTHER.T")) {
+            decisions.add("approve_once");
+            JsonNode crossing = call("dba_execute", sql(named));
+            assertEquals("approved", crossing.path("approval").path("decision").asText(), crossing.toPrettyString());
+        }
+        assertEquals(5, prompts.get(), "statements that name a table in another schema ask");
+
+        addCopyConnection();
+        decisions.add("approve_once");
+        JsonNode otherConnection = call("dba_execute", Profiles.JSON.createObjectNode().put("connection", "orders-copy").put("sql", "SELECT ID FROM PUBLIC.B"));
+        assertEquals("approved", otherConnection.path("approval").path("decision").asText(), otherConnection.toPrettyString());
+        assertEquals(6, prompts.get(), "another connection asks");
+
+        JsonNode rule = null;
+        for (JsonNode p : runtime.reusableApprovals().list(principal)) if (ReusableApprovals.BYPASS.equals(p.path("action").asText())) rule = p;
+        assertNotNull(rule);
+        assertEquals("orders", rule.path("scope").path("connectionName").asText(), rule.toPrettyString());
+        assertEquals("PUBLIC", rule.path("scope").path("schema").asText(), rule.toPrettyString());
+    }
+
+    @Test void bypassApprovalsWidenedToTheConnectionCoversEveryDatabaseAndSchemaOnIt() throws Exception {
+        decisions.add("approve_once");
+        assertEquals("ok", call("dba_execute", sql("CREATE SCHEMA OTHER")).path("status").asText());
+        decisions.add(ReusableApprovals.BYPASS + ":" + ReusableApprovals.BYPASS_CONNECTION);
+        assertEquals("ok", call("dba_execute", sql("CREATE TABLE PUBLIC.B(ID INT)")).path("status").asText());
+        assertEquals(2, prompts.get());
+        for (ObjectNode request : List.of(sql("CREATE TABLE T(ID INT)").put("schema", "OTHER"), sql("INSERT INTO PUBLIC.B SELECT ID FROM OTHER.T"))) {
+            JsonNode result = call("dba_execute", request);
+            assertEquals(AgentAuthorization.bypassReason(ReusableApprovals.BYPASS_CONNECTION), result.path("approval").path("rule").asText(), result.toPrettyString());
+        }
+        assertEquals(2, prompts.get(), "other schemas on the same connection run without asking");
+
+        addCopyConnection();
+        decisions.add("approve_once");
+        JsonNode otherConnection = call("dba_execute", Profiles.JSON.createObjectNode().put("connection", "orders-copy").put("sql", "SELECT ID FROM PUBLIC.B"));
+        assertEquals("approved", otherConnection.path("approval").path("decision").asText(), otherConnection.toPrettyString());
+        assertEquals(3, prompts.get(), "another connection asks");
+    }
+
+    @Test void bypassApprovalsWidenedToTheSessionCoversEveryConnection() throws Exception {
+        addCopyConnection();
+        decisions.add(ReusableApprovals.BYPASS + ":" + ReusableApprovals.BYPASS_SESSION);
+        assertEquals("ok", call("dba_execute", sql("CREATE TABLE PUBLIC.B(ID INT)")).path("status").asText());
+        JsonNode otherConnection = call("dba_execute", Profiles.JSON.createObjectNode().put("connection", "orders-copy").put("sql", "SELECT ID FROM INFORMATION_SCHEMA.TABLES"));
+        assertEquals(AgentAuthorization.bypassReason(ReusableApprovals.BYPASS_SESSION), otherConnection.path("approval").path("rule").asText(), otherConnection.toPrettyString());
+        assertEquals(1, prompts.get(), "every connection runs without asking");
+
+        String other = UUID.randomUUID().toString();
+        runtime.registerMcpSession(other, principal, System.currentTimeMillis() + 600_000);
+        decisions.add("reject");
+        assertEquals("denied", runtime.agentBlockingCall(principal, other, "dba_execute", sql("SELECT 1"), null).path("status").asText());
+        assertEquals(2, prompts.get(), "another agent session still asks");
+
+        JsonNode rule = null;
+        for (JsonNode p : runtime.reusableApprovals().list(principal)) if (ReusableApprovals.BYPASS.equals(p.path("action").asText())) rule = p;
+        assertNotNull(rule);
+        assertEquals(ReusableApprovals.BYPASS_SESSION, rule.path("level").asText(), rule.toPrettyString());
+        assertFalse(rule.path("scope").has("connectionId"), rule.toPrettyString());
+    }
+
+    void addCopyConnection() throws Exception {
+        String repo = runtime.repositories().list().get(0).path("id").asText();
+        runtime.profiles().put(null, new DbaTest().input().put("templateId", "h2").put("name", "orders-copy").put("url", "jdbc:h2:mem:" + database + ";DB_CLOSE_DELAY=-1")
+                .put("readOnly", false).put("repositoryId", repo).put("environment", "DEV"));
     }
 
     @Test void bypassApprovalsAlsoApprovesTheSessionsWaitingRequests() throws Exception {

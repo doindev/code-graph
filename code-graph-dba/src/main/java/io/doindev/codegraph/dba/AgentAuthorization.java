@@ -32,12 +32,19 @@ final class AgentAuthorization {
         if(automatic) out.put("warning",WARNING);
         return out;
     }
-    static final String BYPASS_REASON = "Bypass approvals is on for this agent session";
+    static final String BYPASS_REASON = "Bypass approvals is on for this connection, database and schema in this agent session";
+    static String bypassReason(String level) {
+        return switch (level) {
+            case ReusableApprovals.BYPASS_CONNECTION -> "Bypass approvals is on for this connection in this agent session";
+            case ReusableApprovals.BYPASS_SESSION -> "Bypass approvals is on for every request in this agent session";
+            default -> BYPASS_REASON;
+        };
+    }
     /** A request the user's Bypass approvals choice authorized without a prompt. */
-    static ObjectNode bypassed(ObjectNode out) {
+    static ObjectNode bypassed(ObjectNode out, JsonNode policy) {
         if(out.path("classification") instanceof ObjectNode classification)classification.put("approvalRequired",false);
         if(out.has("approvalChoices"))out.set("approvalChoices",Profiles.JSON.createArrayNode());
-        return out.put("authorizationOutcome","auto_approved").put("authorizationReason",BYPASS_REASON).put("approvalChannel","session_bypass").put("bypassAvailable",false);
+        return out.put("authorizationOutcome","auto_approved").put("authorizationReason",bypassReason(policy.path("level").asText())).put("approvalChannel","session_bypass").put("bypassAvailable",false);
     }
     static ObjectNode approved(ObjectNode out) {
         if(out.path("classification") instanceof ObjectNode classification)classification.put("approvalRequired",false);

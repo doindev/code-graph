@@ -52,13 +52,15 @@ final class AgentRequests implements AutoCloseable {
         ObjectNode value=Profiles.JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("type",type).put("requestId",requestId).put("purpose",purpose).put("createdAt",clock.getAsLong()).put("expiresAt",clock.getAsLong()+approvalTimeout.getAsInt()*1000L).put("mutation",mutation(type));
         prepare(type,payload,value);
         if(type.equals("native_command"))value.set("approvalChoices",ApprovalQueue.choices(new ReusableOperation.Result(value.path("classification").path("category").asText(),false,false,"Native reusable permissions are not yet verified; exact one-time review is required"),false));
-        value.put("bypassAvailable",bypasses!=null&&mcpSession!=null&&sessions!=null&&sessions.alive(mcpSession,principal));
+        // A connection test is covered by any bypass on its connection, but never creates one.
+        value.put("bypassAvailable",type.equals("native_command")&&bypasses!=null&&mcpSession!=null&&sessions!=null&&sessions.alive(mcpSession,principal));
+        if(type.equals("native_command"))value.put("bypassTarget",BypassScope.label(value.path("connectionName").asText(),bypassTarget(value)));
         Request r=new Request(value,payload,principal,hash);r.mcpSession=mcpSession;if(!capacity.tryAcquire()){r.clear();throw new IllegalArgumentException("Approval queue is full");}r.admitted=true;
         try{ledger.reserve(principal,mcpSession,requestId,hash,value.path("id").asText());record(r,"requested","");}catch(RuntimeException e){releaseAdmission(r);r.clear();throw e;}
         requests.put(value.path("id").asText(),r);trimHistory();pendingOwners.put(value.path("id").asText(),new Owner(principal,mcpSession,value.path("expiresAt").asLong()));
-        ObjectNode bypass=agents.authorization.automatic||bypasses==null?null:bypasses.bypassing(principal,mcpSession);
+        ObjectNode bypass=agents.authorization.automatic||bypasses==null?null:bypasses.bypassing(principal,mcpSession,bypassTarget(value),type.equals("connection_test"),false);
         if(agents.authorization.automatic){AgentAuthorization.approved(value);startAutomatic(r,"startup_yolo");}
-        else if(bypass!=null){r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(value);startAutomatic(r,"session_bypass");}
+        else if(bypass!=null){r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(value,bypass);startAutomatic(r,"session_bypass");}
         else onPending.accept(value.path("id").asText());return status(r,false);
     }
     private void prepare(String type,ObjectNode payload,ObjectNode value){
@@ -80,8 +82,9 @@ final class AgentRequests implements AutoCloseable {
         if(!action.equals("approve_once")&&!action.equals(ReusableApprovals.BYPASS))throw new IllegalArgumentException("Native commands and connection tests are approved one at a time");
         validate(r);
         if(action.equals(ReusableApprovals.BYPASS)){
-            if(bypasses==null)throw new IllegalArgumentException("Bypass approvals is not available");
-            bypasses.bypass(r.principal,r.mcpSession);AgentAuthorization.bypassed(r.value);
+            if(bypasses==null||!r.value.path("bypassAvailable").asBoolean())throw new IllegalArgumentException("Bypass approvals is not available for this request");
+            ObjectNode bypass=bypasses.bypass(r.principal,r.mcpSession,bypassTarget(r.value),r.value.path("connectionName").asText(),options.path("bypassScope").asText(ReusableApprovals.BYPASS_TARGET));
+            r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(r.value,bypass);
         }
         record(r,"authorized",session);
         try{
@@ -123,14 +126,19 @@ final class AgentRequests implements AutoCloseable {
         validate(r);job.progress=stage;
         agents.authorization.audit(r.principal,r.mcpSession,stage,r.value);
     }
-    /** Approves the requests still waiting from sessions that now bypass approvals (requests made before the choice). */
+    /** The target a bypass must cover: the connection, and a native command's database. */
+    private static ObjectNode bypassTarget(JsonNode value){
+        return value.path("type").asText().equals("native_command")?BypassScope.nativeTarget(value.path("connectionId").asText(),value.path("database").asText(""))
+            :BypassScope.nativeTarget(value.path("target").path("connectionId").asText(),null);
+    }
+    /** Approves the requests still waiting that a bypass now covers (requests made before the choice). */
     synchronized void applyBypass(){
         if(bypasses==null)return;reap();
         for(Request r:List.copyOf(requests.values())){
             if(!r.state.equals("awaiting_approval"))continue;
-            ObjectNode bypass=bypasses.bypassing(r.principal,r.mcpSession);if(bypass==null)continue;
+            ObjectNode bypass=bypasses.bypassing(r.principal,r.mcpSession,bypassTarget(r.value),r.value.path("type").asText().equals("connection_test"),false);if(bypass==null)continue;
             try{validate(r);}catch(RuntimeException stale){continue;} // leave it for review or expiry
-            r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(r.value);
+            r.bypassId=bypass.path("id").asText();AgentAuthorization.bypassed(r.value,bypass);
             try{startAutomatic(r,"session_bypass");}catch(RuntimeException failed){/* startAutomatic marked it failed */}
         }
     }
