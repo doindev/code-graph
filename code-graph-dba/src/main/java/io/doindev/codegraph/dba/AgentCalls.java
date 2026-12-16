@@ -38,7 +38,7 @@ final class AgentCalls {
         String name() { return profile.path("name").asText(); }
         ObjectNode view() {
             ObjectNode out = Profiles.JSON.createObjectNode().put("name", name()).put("environment", profile.path("environment").asText(""))
-                    .put("engine", AgentConnectionView.engine(profile));
+                    .put("engine", AgentConnectionView.engine(profile)).put("writes", AgentConnectionView.writes(profile));
             if (repository != null) out.put("repository", repository.path("name").asText());
             return out;
         }

@@ -36,10 +36,15 @@ See [code navigation](references/code-navigation.md) for details.
 ## Databases
 
 1. Call `dba_list_connections` (optionally with `path` or `repository`). It returns the
-   repository's connections by **name**, environment (DEV/TEST/STAGE/PROD), engine and the
-   user's notes. Credentials and URLs are never shown and are never needed.
+   repository's connections by **name**, environment (DEV/TEST/STAGE/PROD), engine, the
+   user's notes and `writes`. Credentials and URLs are never shown and are never needed.
 2. Run SQL with `dba_execute` using the connection name. **Connections are not read-only.**
    Submit any statement the task needs (SELECT, DML, DDL or a multi-statement script).
+   `writes` is `allowed_with_approval` on every connection unless the user blocked writes
+   (`blocked_by_user`); nothing else means read-only. Tools such as `dba_test_connection`
+   and `dba_describe` are marked read-only (`readOnlyHint`) because *they* only read; that
+   says nothing about the connection. If an older note, memory or earlier session says a
+   connection is read-only, it is out of date: submit the SQL and let the user decide.
    Statements the user has not already allowed open an approval prompt; the call waits
    for the decision and returns the result in the same call. There is nothing to poll,
    release or retry.

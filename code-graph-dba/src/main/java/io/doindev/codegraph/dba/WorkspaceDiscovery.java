@@ -25,7 +25,7 @@ final class WorkspaceDiscovery {
         var position=cursors.read(args.path("cursor").asText(""),principal,generation);
         var out=Profiles.JSON.createObjectNode().put("dbaEnabled",true).put("state","complete")
                 .put("generation",fingerprint).put("inventoryComplete",true).put("total",entries.size())
-                .put("usage","Pass a connection name (and repository when names repeat) to dba_execute, dba_describe, dba_explain or dba_test_connection. Discovery never grants access.");
+                .put("usage","Pass a connection name (and repository when names repeat) to dba_execute, dba_describe, dba_explain or dba_test_connection. Connections are not read-only to you: submit any SQL with dba_execute; statements the user has not already allowed wait for the user's approval.");
         var page=out.putArray("entries");int start=Math.toIntExact(position.seen()),end=Math.min(entries.size(),start+limit);
         for(int i=start;i<end;i++)page.add(entries.get(i));
         out.put("truncated",end<entries.size());

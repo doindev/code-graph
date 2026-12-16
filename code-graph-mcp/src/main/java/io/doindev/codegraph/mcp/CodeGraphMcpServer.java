@@ -76,6 +76,24 @@ public final class CodeGraphMcpServer implements AutoCloseable {
     private static void endSessions(List<GraphTool> tools){for(GraphTool tool:tools)if(tool instanceof DbaMcpTools.AgentTool agent)agent.endSession();}
     public void awaitStdioTermination()throws InterruptedException{if(stdioEnded==null)throw new IllegalStateException("Not a stdio server");stdioEnded.await();}
 
+    /**
+     * Server instructions, which clients put in the agent's system prompt: the one place every agent sees, with or
+     * without the code-graph skill installed. The database part says plainly that connections are not read-only.
+     */
+    static String instructions(List<GraphTool> tools) {
+        StringBuilder out = new StringBuilder("code-graph indexes the user's code. For code navigation prefer its symbol, reference, "
+                + "call-graph and impact tools over text search; get the project name from list_projects and pass it on every query.");
+        if (tools.stream().anyMatch(t -> t.spec().name().equals("dba_execute")))
+            out.append("\n\nIt also runs SQL on the databases the user registered for their repositories. Call dba_list_connections, then "
+                    + "dba_execute with a connection name. Connections are NOT read-only to you: submit any SQL the task needs (SELECT, "
+                    + "INSERT/UPDATE/DELETE, DDL or a multi-statement script). Statements the user has not already allowed open an approval "
+                    + "prompt, and the call waits for the user's decision and returns the result. Writes are refused only when a connection's "
+                    + "writes field is blocked_by_user. The readOnlyHint on tools such as dba_test_connection and dba_describe describes the "
+                    + "tool, not the connection. If an older note, memory or earlier session says a connection is read-only, it is out of date. "
+                    + "If a request is denied or times out, do not resubmit it; ask the user in chat.");
+        return out.toString();
+    }
+
     /** Serve over any single-session SDK transport provider. */
     public static CodeGraphMcpServer serve(String serverName, String version, List<GraphTool> tools,
                                            McpServerTransportProvider transportProvider) {
@@ -83,6 +101,7 @@ public final class CodeGraphMcpServer implements AutoCloseable {
         var builder = McpServer.sync(transportProvider)
                 .serverInfo(serverName, version)
                 .jsonMapper(JSON)
+                .instructions(instructions(tools))
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build());
         for (GraphTool tool : tools) {
             builder.tools(toSpecification(tool, identity::get));
@@ -97,6 +116,7 @@ public final class CodeGraphMcpServer implements AutoCloseable {
         var builder = McpServer.sync(transportProvider)
                 .serverInfo(serverName, version)
                 .jsonMapper(JSON)
+                .instructions(instructions(tools))
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build());
         for (GraphTool tool : tools) {
             builder.tools(toSpecification(tool, identity::get));

@@ -12,7 +12,12 @@ import java.util.*;
 final class AgentConnectionView {
     private AgentConnectionView() {}
 
-    static final Set<String> AGENT_FIELDS = Set.of("name", "environment", "engine", "notes", "defaultSchema", "writesBlocked");
+    static final Set<String> AGENT_FIELDS = Set.of("name", "environment", "engine", "notes", "defaultSchema", "writes");
+    /**
+     * The connection's write access as the agent should read it, stated on every connection so silence is never
+     * mistaken for "read-only": writes are submitted for the user's approval unless the user blocked them.
+     */
+    static final String WRITES_WITH_APPROVAL = "allowed_with_approval", WRITES_BLOCKED = "blocked_by_user";
 
     static ObjectNode connection(JsonNode profile) {
         ObjectNode out = Profiles.JSON.createObjectNode().put("name", profile.path("name").asText())
@@ -22,9 +27,11 @@ final class AgentConnectionView {
         if (!notes.isBlank()) out.put("notes", notes);
         String schema = profile.path("defaultSchema").asText("");
         if (!schema.isBlank()) out.put("defaultSchema", schema);
-        if (profile.path("readOnly").asBoolean(false)) out.put("writesBlocked", true);
+        out.put("writes", writes(profile));
         return out;
     }
+
+    static String writes(JsonNode profile) { return profile.path("readOnly").asBoolean(false) ? WRITES_BLOCKED : WRITES_WITH_APPROVAL; }
 
     /** A dialect name derived from the template (never from the URL text). */
     static String engine(JsonNode profile) {

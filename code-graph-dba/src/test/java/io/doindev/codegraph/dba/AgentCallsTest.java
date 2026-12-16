@@ -65,6 +65,14 @@ class AgentCallsTest {
         for (String secret : List.of("s3cret", "jdbc:", "sa\"", "username", "password", "credential", "readOnly", "\"id\"", "url"))
             assertFalse(text.contains(secret), "listing leaks " + secret + ": " + text);
         assertTrue(listed.path("usage").asText().contains("not read-only"));
+        assertEquals("allowed_with_approval", connection.path("writes").asText(), "write access is stated, never left to be inferred: " + text);
+        for (String tool : List.of("dba_test_connection", "get_workspace_context")) {
+            if (tool.equals("dba_test_connection")) decisions.add("approve_once");
+            String result = (tool.equals("get_workspace_context") ? runtime.agentToolCall(principal, session, tool, Profiles.JSON.createObjectNode())
+                    : call(tool, Profiles.JSON.createObjectNode().put("connection", "orders"))).toString();
+            assertFalse(result.contains("readOnly") || result.contains("never grants access"), tool + ": " + result);
+            assertTrue(result.contains("allowed_with_approval"), tool + ": " + result);
+        }
     }
 
     @Test void writesWaitForApprovalAndAlwaysAllowSkipsLaterPrompts() throws Exception {
@@ -388,6 +396,7 @@ class AgentCallsTest {
                 .put("readOnly", true).put("repositoryId", repo).put("environment", "PROD"));
         JsonNode blocked = call("dba_execute", Profiles.JSON.createObjectNode().put("connection", "orders-ro").put("sql", "DELETE FROM PUBLIC.CUSTOMERS"));
         assertEquals("writes_blocked", blocked.path("error").path("code").asText(), blocked.toPrettyString());
+        assertEquals("blocked_by_user", blocked.path("connection").path("writes").asText(), blocked.toPrettyString());
         assertEquals(before, prompts.get());
         IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class, () -> call("dba_execute", Profiles.JSON.createObjectNode().put("connection", "nope").put("sql", "SELECT 1")));
         assertTrue(unknown.getMessage().contains("dba_list_connections"));

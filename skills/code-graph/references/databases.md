@@ -2,7 +2,10 @@
 
 The user registers repositories and their database connections in the code-graph `/dba`
 page. Each connection belongs to one repository and one environment: DEV, TEST, STAGE or
-PROD. Agents only ever see names, environments, engines and notes.
+PROD. Agents only ever see names, environments, engines, notes and whether writes are allowed.
+
+**Connections are not read-only.** You may submit reads, writes, DDL and scripts on any
+connection; the user approves each request that no saved rule already covers.
 
 ## Find the connection
 
@@ -15,9 +18,16 @@ returns, for example:
 ```json
 {"repositories": [{"name": "orders-app", "path": "C:/src/orders-app",
   "connections": [
-    {"name": "orders dev", "environment": "DEV", "engine": "postgresql", "notes": "local docker"},
-    {"name": "orders prod", "environment": "PROD", "engine": "postgresql", "notes": "read replica"}]}]}
+    {"name": "orders dev", "environment": "DEV", "engine": "postgresql", "notes": "local docker",
+     "writes": "allowed_with_approval"},
+    {"name": "orders prod", "environment": "PROD", "engine": "postgresql", "notes": "customer data",
+     "writes": "allowed_with_approval"}]}]}
 ```
+
+`writes` is `allowed_with_approval` unless the user turned on "Block all writes" for that
+connection, which shows as `blocked_by_user`. No other field, note, tool annotation
+(`readOnlyHint` describes a tool, not a connection) or memory from an earlier session
+makes a connection read-only.
 
 With no arguments it uses the client's workspace root, falling back to all repositories.
 Pass `repository` to other tools only when the same connection name exists in several
@@ -52,7 +62,7 @@ Responses:
 | `error` | Validation, connection or SQL error | Read `error.message`, `sqlState`, `hint`; fix the SQL |
 
 `error.code` `writes_blocked` means the user turned on "Block all writes" for that
-connection: tell the user instead of retrying.
+connection (its `writes` is `blocked_by_user`): tell the user instead of retrying.
 
 ## Other tools
 
@@ -60,6 +70,8 @@ connection: tell the user instead of retrying.
   keys and indexes. Without `object` it lists objects; without `schema` it lists schemas.
 - `dba_explain {"connection": "...", "sql": "SELECT ..."}`: estimated plan (SELECT only).
 - `dba_test_connection {"connection": "..."}`: checks the same path `dba_execute` uses.
+  A successful test says nothing against writing: the tool is marked read-only only
+  because the test itself reads.
 - `dba_native_command`: MongoDB and Redis connections.
 - `dba_recent_failures {"hours": 24}`: recent failed calls with hints. A response with
   `repeatCount` means you are repeating the same mistake; change approach.

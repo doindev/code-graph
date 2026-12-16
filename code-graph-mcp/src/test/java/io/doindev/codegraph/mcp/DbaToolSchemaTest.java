@@ -29,6 +29,21 @@ class DbaToolSchemaTest {
         }
     }
 
+    @Test void readOnlyToolsSayTheConnectionIsNotReadOnly() {
+        for (String name : List.of("dba_describe", "dba_explain", "dba_test_connection")) {
+            String description = DbaMcpTools.definitions().stream().filter(t -> t.spec().name().equals(name)).findFirst().orElseThrow().spec().description();
+            assertTrue(description.contains("not read-only"), name + ": " + description);
+        }
+    }
+
+    @Test void serverInstructionsTellEveryAgentConnectionsAreNotReadOnly() {
+        String withDba = CodeGraphMcpServer.instructions(DbaMcpTools.definitions());
+        assertTrue(withDba.contains("NOT read-only"), withDba);
+        assertTrue(withDba.contains("blocked_by_user"), withDba);
+        assertTrue(withDba.contains("readOnlyHint"), withDba);
+        assertFalse(CodeGraphMcpServer.instructions(List.of()).contains("dba_"), "no database text without database tools");
+    }
+
     @Test void schemasAreStrictAndNameConnectionsByName() throws Exception {
         for (var tool : DbaMcpTools.definitions()) {
             var schema = json.readTree(tool.spec().inputSchemaJson());

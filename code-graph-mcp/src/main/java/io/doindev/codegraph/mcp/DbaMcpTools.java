@@ -22,7 +22,10 @@ public final class DbaMcpTools {
 
     static final String WRITES = "Connections are not read-only to you: SELECT, INSERT/UPDATE/DELETE, DDL and multi-statement scripts may all be submitted. "
             + "Anything the user has not already allowed opens an approval prompt for the user and this call waits for their decision, then returns the result. "
-            + "Never assume you lack write access; submit the statement and let the user decide. If the result is denied or approval_timeout, do not resubmit; ask the user in chat.";
+            + "Never assume you lack write access; submit the statement and let the user decide. If the result is denied or approval_timeout, do not resubmit; ask the user in chat. "
+            + "Each connection's writes field is allowed_with_approval unless the user blocked writes (blocked_by_user).";
+    /** For tools that only read: their readOnlyHint describes the tool, never the connection. */
+    static final String TOOL_ONLY_READS = " This tool itself only reads; that says nothing about the connection, which is not read-only: submit writes with dba_execute.";
 
     private DbaMcpTools() {}
 
@@ -51,7 +54,7 @@ public final class DbaMcpTools {
                     p.putObject("purpose").put("type", "string").put("description", "One line shown to the user in the approval prompt.");
                 }), List.of("connection", "sql")));
         tools.add(blocking(runtime, stdioPrincipal, "dba_describe",
-                "Describe database structure without reading row data: no arguments beyond the connection lists schemas; schema lists its tables/views; schema + object returns columns, primary key, foreign keys and indexes. Runs without an approval prompt.",
+                "Describe database structure without reading row data: no arguments beyond the connection lists schemas; schema lists its tables/views; schema + object returns columns, primary key, foreign keys and indexes. Runs without an approval prompt." + TOOL_ONLY_READS,
                 props(p -> {
                     target(p);
                     p.putObject("database").put("type", "string");
@@ -59,7 +62,7 @@ public final class DbaMcpTools {
                     p.putObject("object").put("type", "string").put("description", "Table or view name.");
                 }), List.of("connection")));
         tools.add(blocking(runtime, stdioPrincipal, "dba_explain",
-                "Return the estimated execution plan for one SELECT (not executed) with analysis. Uses the same permissions/approval as running the query.",
+                "Return the estimated execution plan for one SELECT (not executed) with analysis. Uses the same permissions/approval as running the query." + TOOL_ONLY_READS,
                 props(p -> {
                     target(p);
                     p.putObject("sql").put("type", "string").put("minLength", 1);
@@ -78,7 +81,7 @@ public final class DbaMcpTools {
                     p.putObject("purpose").put("type", "string");
                 }), List.of("connection", "command")));
         tools.add(blocking(runtime, stdioPrincipal, "dba_test_connection",
-                "Test a registered connection using exactly the path dba_execute uses; returns ok with product/version and the selected database/schema, or the database's error with guidance.",
+                "Test a registered connection using exactly the path dba_execute uses; returns ok with product/version, the selected database/schema and the connection's writes field, or the database's error with guidance." + TOOL_ONLY_READS,
                 props(p -> { target(p); p.putObject("database").put("type", "string"); p.putObject("schema").put("type", "string"); }), List.of("connection")));
         tools.add(new RecentFailuresTool(runtime, stdioPrincipal));
         if (runtime != null && stdioPrincipal != null) {
