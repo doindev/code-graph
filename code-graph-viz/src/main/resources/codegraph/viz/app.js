@@ -282,7 +282,14 @@ function handleBackgroundClick() {  // single click hides details; double click 
   }
 }
 
+// 3D link width in graph units. DEPENDS = aggregated module→module edges; keep them a uniform width
+// so 3D overview / module boundary lines don't fatten with the underlying edge count.
+function linkWidth3d(l) {
+  return l.kind === 'DEPENDS' ? 1.4 : l.kind === 'CONTAINS' ? 0.3 : Math.min(4, 0.5 + Math.log1p(l.count || 1));
+}
+
 function makeRenderer(mode) {
+  removeBatchedLinks();
   if (graph && typeof graph._destructor === 'function') {
     graph._destructor();  // present in both vendored builds — frees WebGL/canvas resources
   }
@@ -297,10 +304,10 @@ function makeRenderer(mode) {
     .nodeVal((n) => n.val || 1)
     .nodeAutoColorBy('group')
     .linkColor((l) => KIND_COLORS[l.kind] || '#556')
-    // DEPENDS = aggregated module→module edges; keep them a uniform width so 3D overview / module
-    // boundary lines don't fatten with the underlying edge count. Other kinds stay count-based.
-    .linkWidth((l) => l.kind === 'DEPENDS' ? 1.4
-        : l.kind === 'CONTAINS' ? 0.3 : Math.min(4, 0.5 + Math.log1p(l.count || 1)))
+    .linkWidth(linkWidth3d)
+    // Stop the layout once it has converged (d3's own default) instead of simulating until the
+    // 15 s cooldown: small views settle in a few seconds and large ones stop burning frames sooner.
+    .d3AlphaMin(LAYOUT_ALPHA_MIN)
     // Arrows + particles animate every frame per link — the biggest per-frame cost with many
     // links, so switch them OFF in galaxy mode (both renderers). Accessors re-evaluate on each
     // graphData() call, so this tracks the current view automatically.
@@ -326,8 +333,105 @@ function makeRenderer(mode) {
   if (mode === '2d') {
     configure2d(graph);
   } else {
-    graph.nodeOpacity(0.9).linkOpacity(0.45);  // 3D-only accessors
+    graph.nodeOpacity(0.9).linkOpacity(LINK_OPACITY_3D)  // 3D-only accessors
+      .onEngineTick(updateBatchedLinks);
   }
+}
+
+const LAYOUT_ALPHA_MIN = 0.001;
+const LINK_OPACITY_3D = 0.45;
+
+// ---------------------------------------------------------------- 3D galaxy: links in one draw call
+// three-forcegraph gives every link its own mesh: a 10 000-link galaxy meant 10 000 draw calls and
+// matrix updates per frame, about 10 fps while laying out and 20 fps while rotating. Galaxy links
+// have no interaction (no link hover or click), so draw them all as ONE line-segments object whose
+// vertex buffer is refreshed on each layout tick. The bundle does not expose THREE, so its classes are
+// taken once from a throwaway width-0 link, which the library builds as a THREE.Line.
+
+let threeLine = null;     // {Line, Material, Geometry, Attribute}; false if they could not be found
+let threeLineProbe = null;  // pending harvest: {graph, seq}
+let batchedLinks = null;  // {object, positions, links} while the 3D galaxy draws its links itself
+let renderSeq = 0;        // bumps on every renderPayload, so a late harvest only re-renders the latest
+
+function harvestThreeLine() {
+  const g = graph;
+  const seq = renderSeq;
+  if (threeLineProbe && threeLineProbe.graph === g) {
+    threeLineProbe.seq = seq;  // a probe is already running on this renderer; re-render when it lands
+    return;
+  }
+  threeLineProbe = { graph: g, seq };
+  const probe = { nodes: [{ id: 'probe-a' }, { id: 'probe-b' }], links: [{ source: 'probe-a', target: 'probe-b' }] };
+  g.nodeVisibility(false).linkVisibility(true).linkWidth(0).graphData(probe);
+  let frames = 0;
+  const check = () => {
+    if (graph !== g) {  // renderer replaced meanwhile; the next 3D galaxy render tries again
+      if (threeLineProbe && threeLineProbe.graph === g) threeLineProbe = null;
+      return;
+    }
+    const line = probe.links[0].__lineObj;
+    if (!line && ++frames < 120) {
+      requestAnimationFrame(check);
+      return;
+    }
+    const attribute = line && line.geometry && line.geometry.getAttribute('position');
+    threeLine = line && line.isLine && attribute
+      ? { Line: line.constructor, Material: line.material.constructor,
+          Geometry: line.geometry.constructor, Attribute: attribute.constructor }
+      : false;  // fall back to the library's own link objects
+    const rerender = threeLineProbe.seq === renderSeq;
+    threeLineProbe = null;
+    g.nodeVisibility(true).linkWidth(linkWidth3d);
+    if (rerender) renderPayload();
+  };
+  requestAnimationFrame(check);
+}
+
+function installBatchedLinks(links) {
+  const T = threeLine;
+  const positions = new Float32Array(links.length * 6);
+  const colors = new Float32Array(links.length * 6);
+  links.forEach((l, i) => {
+    const hex = parseInt((KIND_COLORS[l.kind] || '#555566').slice(1), 16);
+    const r = (hex >> 16 & 255) / 255, g = (hex >> 8 & 255) / 255, b = (hex & 255) / 255;
+    colors.set([r, g, b, r, g, b], i * 6);
+  });
+  const geometry = new T.Geometry();
+  geometry.setAttribute('position', new T.Attribute(positions, 3));
+  geometry.setAttribute('color', new T.Attribute(colors, 3));
+  const material = new T.Material({ vertexColors: true, transparent: true, opacity: LINK_OPACITY_3D, depthWrite: false });
+  const object = new T.Line(geometry, material);
+  object.isLineSegments = true;  // WebGLRenderer then draws vertex pairs (gl.LINES), not one strip
+  object.raycast = () => {};     // never a hover/click target, and skips 10 000 segment tests per frame
+  object.frustumCulled = false;  // its bounds change every tick
+  graph.scene().add(object);
+  batchedLinks = { object, positions, links };
+  updateBatchedLinks();
+}
+
+function updateBatchedLinks() {
+  if (!batchedLinks) return;
+  const { object, positions, links } = batchedLinks;
+  for (let i = 0, p = 0; i < links.length; i++, p += 6) {
+    const s = links[i].source;
+    const t = links[i].target;
+    if (!s || !t || s.x === undefined || t.x === undefined) {  // not yet bound to its nodes
+      positions.fill(0, p, p + 6);
+      continue;
+    }
+    positions[p] = s.x; positions[p + 1] = s.y; positions[p + 2] = s.z || 0;
+    positions[p + 3] = t.x; positions[p + 4] = t.y; positions[p + 5] = t.z || 0;
+  }
+  object.geometry.getAttribute('position').needsUpdate = true;
+}
+
+function removeBatchedLinks() {
+  if (!batchedLinks) return;
+  const { object } = batchedLinks;
+  batchedLinks = null;
+  if (graph && graph.scene) graph.scene().remove(object);
+  object.geometry.dispose();
+  object.material.dispose();
 }
 
 // 2D node radius bounds: log-compressed into a fixed pixel range so one high-degree hub can't
@@ -346,6 +450,38 @@ function nodeRadius(node) {
 function link2dWidth(link) {
   if (link.kind === 'CONTAINS') return 0.6;
   return Math.min(2.2, 0.5 + 0.35 * Math.log1p(link.count || 1));
+}
+
+// The current 2D links grouped by stroke: [{color, width, links}], rebuilt with each payload.
+let linkBuckets2d = [];
+
+function bucketLinks2d(links) {
+  const buckets = new Map();
+  for (const link of links) {
+    const color = KIND_COLORS[link.kind] || '#556';
+    const width = link2dWidth(link);
+    const key = color + '|' + width;
+    let bucket = buckets.get(key);
+    if (!bucket) buckets.set(key, bucket = { color, width, links: [] });
+    bucket.links.push(link);
+  }
+  return [...buckets.values()];
+}
+
+function paintLinks2d(ctx, globalScale) {
+  for (const bucket of linkBuckets2d) {
+    ctx.beginPath();
+    for (const link of bucket.links) {
+      const s = link.source;
+      const t = link.target;
+      if (!s || !t || s.x === undefined || t.x === undefined) continue;
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(t.x, t.y);
+    }
+    ctx.strokeStyle = bucket.color;
+    ctx.lineWidth = bucket.width / globalScale;  // constant screen px
+    ctx.stroke();
+  }
 }
 
 // 2D-only: own the node painting so overlapping same-color clusters read clearly.
@@ -392,21 +528,13 @@ function configure2d(g) {
       ctx.arc(node.x, node.y, r, 0, 2 * Math.PI);
       ctx.fill();
     })
-    // Custom link painter (2D only): force-graph draws links in GRAPH units, so default link width
-    // fattens as you zoom out. Dividing the desired px width by the live globalScale keeps it a
-    // CONSTANT on-screen thickness at any zoom. (Trade-off: replace mode drops 2D arrows/particles —
-    // an accepted nicety loss; colour-by-kind and count-based thickness are preserved.)
-    .linkCanvasObject((link, ctx, globalScale) => {
-      const s = link.source;
-      const t = link.target;
-      if (!s || !t || s.x === undefined || t.x === undefined) return;
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(t.x, t.y);
-      ctx.strokeStyle = KIND_COLORS[link.kind] || '#556';
-      ctx.lineWidth = link2dWidth(link) / globalScale;  // constant screen px
-      ctx.stroke();
-    });
+    // Links are painted here rather than by the library (linkVisibility off): one path and one
+    // stroke per colour and width, instead of a stroke per link, which dominated large 2D frames.
+    // Widths are screen px divided by the live globalScale, so lines keep a CONSTANT on-screen
+    // thickness at any zoom. (No 2D arrows/particles — an accepted nicety loss; colour-by-kind and
+    // count-based thickness are preserved.) Runs before the nodes are painted, so links stay below.
+    .linkVisibility(false)
+    .onRenderFramePre((ctx, globalScale) => paintLinks2d(ctx, globalScale));
 
   // spread the layout so same-color clusters don't pile (2D only — 3D depth already separates).
   // Reachable in the vendored force-graph 1.45 build: d3Force('charge'|'link'), d3VelocityDecay.
@@ -428,10 +556,17 @@ function setGraphData(payload) {
 }
 
 function renderPayload() {
+  renderSeq++;
   const payload = state.lastPayload || { nodes: [], links: [], truncated: false };
-  // deep-clone: graphData() mutates nodes/links in place, and a renderer toggle
-  // must be able to re-feed the pristine payload to the other library.
-  const data = JSON.parse(JSON.stringify({ nodes: payload.nodes || [], links: payload.links || [] }));
+  const batch3d = state.renderMode === '3d' && isGalaxyView();
+  if (batch3d && threeLine === null) {
+    harvestThreeLine();  // once per page; renders this payload when the classes are in hand
+    return;
+  }
+  // copy: graphData() mutates nodes/links in place (positions, and link ends become node objects),
+  // and a renderer toggle must be able to re-feed the pristine payload to the other library. Payload
+  // values are flat, so a shallow copy of each node and link is enough (and far cheaper than JSON).
+  const data = { nodes: (payload.nodes || []).map((n) => ({ ...n })), links: (payload.links || []).map((l) => ({ ...l })) };
   for (const node of data.nodes) {  // ego center stands out: white + bigger
     if (node.group === 'center') {
       node.color = '#ffffff';
@@ -444,6 +579,7 @@ function renderPayload() {
     // paint largest first (underneath) so small nodes land on top and never get fully buried.
     // Safe: links reference node ids, not array positions.
     data.nodes.sort((a, b) => (b.val || 1) - (a.val || 1));
+    linkBuckets2d = bucketLinks2d(data.links);
   } else {
     // 3D force sim can peg the main thread forever. In galaxy, bound it so the layout FREEZES
     // quickly instead of grinding; restore gentle defaults for the small overview/module/file/ego
@@ -453,8 +589,11 @@ function renderPayload() {
     } else {
       graph.warmupTicks(0).cooldownTicks(Infinity).cooldownTime(15000);  // library defaults
     }
+    removeBatchedLinks();
+    graph.linkVisibility(!(batch3d && threeLine));
   }
   graph.graphData(data);
+  if (batch3d && threeLine) installBatchedLinks(data.links);
   setStatus(data.nodes.length + ' nodes · ' + data.links.length + ' links');
   $('truncated').classList.toggle('hidden', !payload.truncated);
   setTimeout(zoomFit, 600);  // frame the new layout once the simulation settles a bit

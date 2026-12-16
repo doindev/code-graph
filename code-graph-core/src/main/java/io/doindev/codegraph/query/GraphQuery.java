@@ -56,6 +56,15 @@ public interface GraphQuery {
     }
 
     /**
+     * Streaming pass over every edge of the given kinds (empty or {@code null} = all), each visited once,
+     * from its source. Paging backends override this with one sequential scan, far cheaper than a
+     * {@link #scanEdges} lookup per node. Visitors must not retain the complete graph.
+     */
+    default void scanAllEdges(Set<EdgeKind> kinds, java.util.function.Consumer<Edge> visitor) {
+        scanNodes(null, node -> scanEdges(node.id(), Direction.OUT, kinds, visitor));
+    }
+
+    /**
      * Transitive closure by breadth-first traversal — the blast-radius primitive.
      * {@link Direction#IN} over CALLS/REFERENCES answers "who breaks if this changes".
      *

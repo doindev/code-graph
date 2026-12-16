@@ -103,13 +103,10 @@ final class VizApi {
         GraphQuery graph = project.graph();
         ModuleGraph modules = ModuleGraph.of(graph, project.config());
         Map<String, int[]> stats = new TreeMap<>(); // [files, symbols]
-        graph.scanNodes(Set.of(NodeKind.FILE), file -> {
-            String module = modules.moduleOf(file.relPath(), project.config().withDefaults().architecture());
-            stats.computeIfAbsent(module, k -> new int[2])[0]++;
-        });
-        graph.scanNodes(Set.of(NodeKind.TYPE, NodeKind.FUNCTION), symbol -> {
-            String module = modules.moduleOf(symbol.relPath(), project.config().withDefaults().architecture());
-            stats.computeIfAbsent(module, k -> new int[2])[1]++;
+        var architecture = project.config().withDefaults().architecture();
+        graph.scanNodes(Set.of(NodeKind.FILE, NodeKind.TYPE, NodeKind.FUNCTION), node -> {
+            String module = modules.moduleOf(node.relPath(), architecture);
+            stats.computeIfAbsent(module, k -> new int[2])[node.kind() == NodeKind.FILE ? 0 : 1]++;
         });
         GraphPayload payload = new GraphPayload();
         stats.forEach((module, counts) -> payload.node("mod:" + module, module, "module", module,
@@ -142,28 +139,45 @@ final class VizApi {
         });
         // aggregate symbol edges to file level
         Map<String, int[]> fileEdges = new LinkedHashMap<>();
-        graph.scanNodes(Set.of(NodeKind.TYPE, NodeKind.FUNCTION, NodeKind.VARIABLE), symbol -> {
-            String fromFile = symbol.relPath();
-            if (fromFile == null || !memberFiles.contains(fromFile)) {
+        java.util.function.BiConsumer<String, Edge> aggregate = (fromFile, edge) -> {
+            if (edge.confidence() < CONFIDENT || !(edge.to() instanceof SymbolId target)) {
                 return;
             }
-            for (Edge edge : graph.edges(symbol.id(), Direction.OUT, BlastScore.IMPACT_KINDS)) {
-                if (edge.confidence() < CONFIDENT || !(edge.to() instanceof SymbolId target)) {
-                    continue;
-                }
-                String toFile = target.relPath();
-                if (toFile.equals(fromFile)) {
-                    continue;
-                }
-                String toKey = memberFiles.contains(toFile) ? "file:" + toFile
-                        : "mod:" + modules.moduleOf(toFile, architecture);
-                fileEdges.merge("file:" + fromFile + "|" + toKey, new int[] {1}, (a, b) -> {
-                    a[0]++;
-                    return a;
-                });
-                if (fileEdges.size() > graph.materializationLimit()) throw new IllegalArgumentException("module view exceeds hybrid query bound");
+            String toFile = target.relPath();
+            if (toFile.equals(fromFile)) {
+                return;
             }
-        });
+            String toKey = memberFiles.contains(toFile) ? "file:" + toFile
+                    : "mod:" + modules.moduleOf(toFile, architecture);
+            fileEdges.merge("file:" + fromFile + "|" + toKey, new int[] {1}, (a, b) -> {
+                a[0]++;
+                return a;
+            });
+            if (fileEdges.size() > graph.materializationLimit()) throw new IllegalArgumentException("module view exceeds hybrid query bound");
+        };
+        // The module's symbols, then one sequential pass over every edge: an edge lookup per symbol
+        // re-reads a page per edge kind on a paged store. Large modules fall back to the lookups.
+        Map<NodeId, String> memberSymbols = new HashMap<>();
+        int limit = graph.materializationLimit();
+        try {
+            graph.scanNodes(MODULE_SYMBOL_KINDS, symbol -> {
+                String fromFile = symbol.relPath();
+                if (fromFile == null || !memberFiles.contains(fromFile)) return;
+                if (memberSymbols.size() >= limit) throw new TooLarge();
+                memberSymbols.put(symbol.id(), fromFile);
+            });
+            graph.scanAllEdges(BlastScore.IMPACT_KINDS, edge -> {
+                String fromFile = memberSymbols.get(edge.from());
+                if (fromFile != null) aggregate.accept(fromFile, edge);
+            });
+        } catch (TooLarge tooLarge) {
+            fileEdges.clear();
+            graph.scanNodes(MODULE_SYMBOL_KINDS, symbol -> {
+                String fromFile = symbol.relPath();
+                if (fromFile == null || !memberFiles.contains(fromFile)) return;
+                for (Edge edge : graph.edges(symbol.id(), Direction.OUT, BlastScore.IMPACT_KINDS)) aggregate.accept(fromFile, edge);
+            });
+        }
         fileEdges.forEach((key, count) -> {
             String[] parts = key.split("\\|", 2);
             if (parts[1].startsWith("mod:")) {
@@ -243,6 +257,85 @@ final class VizApi {
 
     /** Capped whole-graph view: highest-degree symbols first, optional lang/module filters. */
     String galaxy(int cap, String lang, String module, float minConfidence) {
+        String sequential = galaxyBySequentialScan(cap, lang, module, minConfidence);
+        return sequential != null ? sequential : galaxyByLookup(cap, lang, module, minConfidence);
+    }
+
+    private static final Set<NodeKind> MODULE_SYMBOL_KINDS = Set.of(NodeKind.TYPE, NodeKind.FUNCTION, NodeKind.VARIABLE);
+
+    /** Thrown to abandon a sequential view when the graph is larger than the materialization limit. */
+    private static final class TooLarge extends RuntimeException {
+        TooLarge() { super(null, null, false, false); }
+    }
+
+    /**
+     * The galaxy from one node pass and two sequential edge passes. On a paged store an edge lookup per
+     * symbol re-reads a page for every edge kind, which made this view take seconds; counting degrees in
+     * one pass over all edges gives the same ranking, sizes and links. It keeps every candidate symbol in
+     * memory, so it returns null (use {@link #galaxyByLookup}) when they exceed the materialization limit.
+     */
+    private String galaxyBySequentialScan(int cap, String lang, String module, float minConfidence) {
+        GraphQuery graph = project.graph();
+        ModuleGraph modules = module == null ? null : ModuleGraph.of(graph, project.config());
+        var architecture = project.config().withDefaults().architecture();
+        final class Candidate {
+            final Node node; final long order; int degree, inDegree, position = -1;
+            Candidate(Node node, long order) { this.node = node; this.order = order; }
+        }
+        int limit = graph.materializationLimit();
+        Map<NodeId, Candidate> candidates = new HashMap<>();
+        try {
+            graph.scanNodes(Set.of(NodeKind.TYPE, NodeKind.FUNCTION), node -> {
+                if (lang != null && !lang.equals(node.lang())) return;
+                if (modules != null && !module.equals(modules.moduleOf(node.relPath(), architecture))) return;
+                if (candidates.size() >= limit) throw new TooLarge();
+                candidates.put(node.id(), new Candidate(node, candidates.size()));
+            });
+        } catch (TooLarge tooLarge) {
+            return null;
+        }
+        graph.scanAllEdges(BlastScore.IMPACT_KINDS, edge -> {
+            Candidate from = candidates.get(edge.from());
+            if (from != null) from.degree++;
+            Candidate to = candidates.get(edge.to());
+            if (to != null) { to.degree++; to.inDegree++; }
+        });
+        List<Candidate> selected = candidates.values().stream()
+                .sorted(Comparator.<Candidate>comparingInt(c -> c.degree).reversed().thenComparingLong(c -> c.order))
+                .limit(cap).toList();
+        GraphPayload payload = new GraphPayload();
+        for (int i = 0; i < selected.size(); i++) {
+            Candidate c = selected.get(i);
+            c.position = i;
+            addSymbolNode(payload, c.node, topModule(c.node.relPath()), c.inDegree);
+        }
+        // Same links, in the same order, as one edge lookup per selected symbol in rank order.
+        List<List<Edge>> outgoing = new ArrayList<>(selected.size());
+        for (int i = 0; i < selected.size(); i++) outgoing.add(new ArrayList<>());
+        graph.scanAllEdges(BlastScore.IMPACT_KINDS, edge -> {
+            if (edge.confidence() < minConfidence) return;
+            Candidate from = candidates.get(edge.from());
+            Candidate to = candidates.get(edge.to());
+            if (from != null && from.position >= 0 && to != null && to.position >= 0) outgoing.get(from.position).add(edge);
+        });
+        int linkCount = 0;
+        boolean linksTruncated = false;
+        outer:
+        for (List<Edge> edges : outgoing) {
+            for (Edge edge : edges) {
+                if (linkCount >= MAX_GALAXY_LINKS) {
+                    linksTruncated = true;
+                    break outer;
+                }
+                payload.link(edge.from().value(), edge.to().value(), edge.kind().name(), 1, edge.confidence());
+                linkCount++;
+            }
+        }
+        return payload.toJson(candidates.size() > cap || linksTruncated);
+    }
+
+    /** The galaxy by edge lookups per symbol: for graphs too large to hold every candidate in memory. */
+    private String galaxyByLookup(int cap, String lang, String module, float minConfidence) {
         GraphQuery graph = project.graph();
         ModuleGraph modules = module == null ? null : ModuleGraph.of(graph, project.config());
         var architecture = project.config().withDefaults().architecture();
@@ -350,9 +443,14 @@ final class VizApi {
     // ---- payload building ----
 
     private void addSymbolNode(GraphPayload payload, Node node, String group) {
-        int size = node.kind() == NodeKind.FILE ? 2
-                : Math.max(1, project.graph().edges(node.id(), Direction.IN,
-                        BlastScore.IMPACT_KINDS).size() / 3);
+        if (payload.has(node.id().value())) return;
+        addSymbolNode(payload, node, group, node.kind() == NodeKind.FILE ? 0
+                : project.graph().edges(node.id(), Direction.IN, BlastScore.IMPACT_KINDS).size());
+    }
+
+    /** With the node's incoming impact-edge count already known (it sets the node's size). */
+    private void addSymbolNode(GraphPayload payload, Node node, String group, int inDegree) {
+        int size = node.kind() == NodeKind.FILE ? 2 : Math.max(1, inDegree / 3);
         payload.nodeIfAbsent(node.id().value(), node.name(),
                 node.kind().name().toLowerCase(), group, size);
     }
@@ -384,6 +482,10 @@ final class VizApi {
             node.put("val", val);
             extra.accept(node);
             nodes.put(id, node);
+        }
+
+        boolean has(String id) {
+            return nodes.containsKey(id);
         }
 
         void nodeIfAbsent(String id, String label, String kind, String group, int val) {
