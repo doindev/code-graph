@@ -23,12 +23,48 @@ abstract class EcmaAnalyzer extends TreeWalkAnalyzer {
                     if(parent.getType().equals("ambient_declaration"))typeOnly=true;
                 var attrs=new java.util.HashMap<String,String>();if(typeOnly)attrs.put("ecmaRuntime","false");
                 attrs.putAll(EcmaMethodEvidence.declaration(node,src));
+                String property=storedIn(node,src);if(property!=null)attrs.put("ecma.assignedTo",property);
                 return attrs;
             }
         };
     }
     @Override protected io.doindev.codegraph.parse.ModuleEvidence modulesOf(TSNode root, Src src) {
         return EcmaModules.extract(root,src);
+    }
+    /** The property a function expression is stored in ({@code el.onclick = () => ...}, {@code {key: () => ...}}), or null. */
+    private static String storedIn(TSNode n,Src src) {
+        if(!functionValue(n)||!EcmaModules.present(n.getParent()))return null;
+        TSNode parent=n.getParent();
+        if(parent.getType().equals("pair"))return src.text(parent.getChildByFieldName("key"));
+        if(!parent.getType().equals("assignment_expression"))return null;
+        TSNode left=parent.getChildByFieldName("left");
+        if(!EcmaModules.present(left)||!left.getType().equals("member_expression")||src.text(left).equals("module.exports"))return null;
+        TSNode property=left.getChildByFieldName("property");
+        return EcmaModules.present(property)?src.text(property):null;
+    }
+    private static final Set<String> VALUE_PARENTS=Set.of("arguments","array","return_statement","spread_element",
+            "jsx_expression","await_expression","yield_expression","sequence_expression");
+    /** A function or class name passed as an argument, stored, returned or bound, rather than called. */
+    @Override protected String valueReferenceOf(TSNode node,Src src) {
+        String type=node.getType();
+        if(type.equals("shorthand_property_identifier"))return src.text(node); // {handler} stores handler
+        if(!type.equals("identifier"))return null;
+        TSNode parent=node.getParent();
+        if(!EcmaModules.present(parent))return null;
+        boolean value=switch(parent.getType()) {
+            case "pair" -> same(parent.getChildByFieldName("value"),node);
+            case "assignment_expression" -> same(parent.getChildByFieldName("right"),node);
+            case "variable_declarator" -> same(parent.getChildByFieldName("value"),node);
+            case "ternary_expression" -> !same(parent.getChildByFieldName("condition"),node);
+            case "binary_expression" -> Set.of("||","&&","??").contains(src.text(parent.getChildByFieldName("operator")));
+            case "member_expression" -> same(parent.getChildByFieldName("object"),node)
+                    && Set.of("bind","call","apply").contains(src.text(parent.getChildByFieldName("property")));
+            default -> VALUE_PARENTS.contains(parent.getType());
+        };
+        return value?src.text(node):null;
+    }
+    private static boolean same(TSNode a,TSNode b) {
+        return EcmaModules.present(a)&&a.getStartByte()==b.getStartByte()&&a.getEndByte()==b.getEndByte()&&a.getType().equals(b.getType());
     }
     private static boolean functionValue(TSNode n) {
         return EcmaModules.present(n) && Set.of("arrow_function","function_expression","generator_function").contains(n.getType());

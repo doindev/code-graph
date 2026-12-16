@@ -218,4 +218,22 @@ class DeadCodeReachabilityTest {
         assertFalse(dead.containsKey(guard.value()), dead.toString());
         assertEquals("high", dead.get(unusedConstructor.value()), dead.toString());
     }
+
+    @Test
+    void javascriptEventHandlerPropertiesAreNotReportedAndOtherStoredFunctionsAreLow() {
+        // el.onclick = () => ...; el.onNodeClick = ...; api = {render: function() {...}} inside setup()
+        SymbolId ui = type("js", "ui.js", "Ui");
+        SymbolId setup = method(ui, "setup");
+        SymbolId onclick = method(setup, "onclick", 0, Map.of("ecma.assignedTo", "onclick"));
+        SymbolId onNodeClick = method(setup, "onNodeClick", 1, Map.of("ecma.assignedTo", "onNodeClick"));
+        SymbolId once = method(setup, "once", 0, Map.of("ecma.assignedTo", "once"));
+        SymbolId render = method(setup, "render", 0, Map.of("ecma.assignedTo", "render"));
+        SymbolId nested = method(setup, "step");
+        Map<String, String> dead = run();
+        assertFalse(dead.containsKey(onclick.value()), dead.toString());
+        assertFalse(dead.containsKey(onNodeClick.value()), dead.toString());
+        assertEquals("low", dead.get(once.value()), dead.toString());
+        assertEquals("low", dead.get(render.value()), dead.toString());
+        assertEquals("low", dead.get(nested.value()), dead.toString());
+    }
 }

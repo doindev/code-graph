@@ -124,6 +124,15 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
         return null;
     }
 
+    /**
+     * The name {@code node} uses as a value (a function or class passed as an argument, stored or returned,
+     * not called), or null. Only names declared outside a type body in the same file, or imported, become
+     * references, so ordinary variables don't. A non-null result ends the walk below that node. Default: none.
+     */
+    protected String valueReferenceOf(TSNode node, Src src) {
+        return null;
+    }
+
     /** Whether a used type certainly comes from outside the project (for example an explicit JDK import). */
     protected boolean externalTypeReference(String name, List<String> imports) {
         return false;
@@ -167,6 +176,7 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
                 Map.of("lang", languageId())));
         walk.packagePrefix = packagePrefix(root, src);
         walk.imports = importsOf(root,src);
+        walk.root = root;
         walk.visit(root, new Scope(fileId, "", null));
 
         return new FileFragment(fileId, languageId(), sha256(file.content()),
@@ -191,6 +201,8 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
         final List<RawRef> rawRefs = new ArrayList<>();
         final Set<String> seenIds = new HashSet<>();
         final Set<String> seenTypeRefs = new HashSet<>();
+        Set<String> valueNames; // lazily: names a value reference may resolve to
+        TSNode root;
         final SemanticHints hints;
         final Map<NodeId, int[]> typeCounters = new HashMap<>(); // [methodCount, fieldCount]
         String packagePrefix = "";
@@ -219,10 +231,13 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
                     visit(child, scope); // nested calls in arguments
                 } else {
                     String typeRef = typeReferenceOf(child, src);
-                    if (typeRef == null) {
-                        visit(child, scope);
-                    } else {
+                    String valueRef = typeRef == null ? valueReferenceOf(child, src) : null;
+                    if (typeRef != null) {
                         visitTypeReference(child, typeRef, scope);
+                    } else if (valueRef != null) {
+                        visitValueReference(child, valueRef, scope);
+                    } else {
+                        visit(child, scope);
                     }
                 }
             }
@@ -235,6 +250,33 @@ public abstract class TreeWalkAnalyzer implements LanguageAnalyzer {
                 return;
             }
             rawRefs.add(new RawRef(scope.owner(), RefKind.TYPE_REF, name, null, -1, src.span(node), "identifier_token"));
+        }
+
+        private void visitValueReference(TSNode node, String name, Scope scope) {
+            if (valueNames == null) {
+                valueNames = new HashSet<>(imports);
+                collectValueNames(root, false);
+            }
+            if (!valueNames.contains(name) || !seenTypeRefs.add(scope.owner().value() + "\nvalue\n" + name)) {
+                return;
+            }
+            rawRefs.add(new RawRef(scope.owner(), RefKind.VALUE_REF, name, null, -1, src.span(node), "identifier_token"));
+        }
+
+        /** Names of types and functions, except methods: a bare identifier can't name a method. */
+        private void collectValueNames(TSNode node, boolean typeBody) {
+            for (int i = 0; i < node.getNamedChildCount(); i++) {
+                TSNode child = node.getNamedChild(i);
+                boolean type = typeDeclarationTypes().contains(child.getType());
+                boolean function = !type && isFunctionDeclaration(child);
+                if (type || function && !typeBody) {
+                    String name = nameOf(child, src);
+                    if (name != null && !name.isBlank()) {
+                        valueNames.add(name);
+                    }
+                }
+                collectValueNames(child, type || typeBody && !function);
+            }
         }
 
         private void visitTypeDeclaration(TSNode decl, Scope scope) {

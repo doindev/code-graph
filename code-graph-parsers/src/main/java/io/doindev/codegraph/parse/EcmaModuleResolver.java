@@ -35,7 +35,8 @@ final class EcmaModuleResolver {
             return new Resolution(true,"shadowed_require",List.of());
         if(ref.receiverHint()!=null&&!binding.exported().equals("*"))
             return new Resolution(true,"unsupported_imported_object_member",List.of());
-        if(binding.typeOnly()&&ref.kind()==RefKind.CALL)return new Resolution(true,"type_only",List.of());
+        boolean runtime=ref.kind()==RefKind.CALL||ref.kind()==RefKind.VALUE_REF;
+        if(binding.typeOnly()&&runtime)return new Resolution(true,"type_only",List.of());
         for(var shadow:fragment.modules().shadows())
             if(shadow.name().equals(local)&&!shadow.site().equals(binding.site())&&contains(shadow.scope(),ref.site()))
                 return new Resolution(true,"shadowed_binding",List.of());
@@ -43,8 +44,8 @@ final class EcmaModuleResolver {
         try {
             String path=lookup.resolveModule(fragment.file().relPath(),binding.module(),binding.kind(),this::probe);
             if(path==null)return new Resolution(true,binding.module().isEmpty()?"unsupported_dynamic_binding":failure,List.of());
-            List<SymbolTable.Entry> entries=exports(path,exported,ref.kind()!=RefKind.CALL,0,new HashSet<>())
-                    .stream().filter(e->ref.kind()!=RefKind.CALL||!"false".equals(e.attrs().get("ecmaRuntime"))).toList();
+            List<SymbolTable.Entry> entries=exports(path,exported,!runtime,0,new HashSet<>())
+                    .stream().filter(e->!runtime||!"false".equals(e.attrs().get("ecmaRuntime"))).toList();
             if(entries.isEmpty())return new Resolution(true,failure,List.of());
             var unique=entries.stream().collect(java.util.stream.Collectors.toMap(e->e.id().value(),e->e,(a,b)->a,TreeMap::new)).values();
             if(unique.size()>NameResolver.MAX_CANDIDATES)return new Resolution(true,"ambiguous_binding",List.of());

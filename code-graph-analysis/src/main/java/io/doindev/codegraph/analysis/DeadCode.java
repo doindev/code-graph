@@ -42,11 +42,18 @@ import java.util.Set;
  * override/implements relationship (overrides an uncalled base, or is a base/interface method
  * with implementations) is <em>downgraded</em> to low confidence rather than reported as a firm
  * hit. Low-confidence candidates are treated as live callers, so they never make other code dead.
+ *
+ * <p><strong>JavaScript/TypeScript.</strong> A function passed or stored as a value is referenced, not called;
+ * the analyzer records that. A function expression stored in an event-handler property ({@code el.onclick = ...},
+ * {@code {onClick: ...}}) is called by the runtime and never reported; one stored in another property is low.
  */
 public final class DeadCode {
 
     /** Names that are externally invoked entry points regardless of graph edges. */
     private static final Set<String> ENTRY_NAMES = Set.of("main", "__main__", "__init__", "index", "handler");
+
+    /** Event-handler property names ({@code onclick}, {@code onNodeClick}); not {@code once}. */
+    private static final java.util.regex.Pattern EVENT_HANDLER = java.util.regex.Pattern.compile("on([a-z]{4,}|[A-Z]\\w*)");
 
     /** Type-hierarchy edge kinds used to reason about dynamic dispatch. */
     private static final Set<EdgeKind> HIERARCHY_KINDS = Set.of(EdgeKind.EXTENDS, EdgeKind.IMPLEMENTS);
@@ -177,10 +184,21 @@ public final class DeadCode {
                     yield new Candidate(id, kind, "low", "no direct calls, but overrides or is overridden in a type hierarchy; "
                             + "may be invoked via dynamic dispatch");
                 }
+                String property = node.attrs().get("ecma.assignedTo");
+                if (property != null && EVENT_HANDLER.matcher(property).matches()) {
+                    yield null; // el.onclick = ... / {onClick: ...}: the browser or UI framework calls it
+                }
+                if (property != null) {
+                    yield new Candidate(id, kind, "low", "no direct calls, but stored in property '" + property
+                            + "'; may be called through it");
+                }
                 if (insideFunction(node)) {
                     // an anonymous class has no type node: its methods sit directly in the enclosing function
-                    yield new Candidate(id, kind, "low", "no direct calls, but declared in an anonymous class or closure; "
-                            + "called through the type it implements or the callback it is passed as");
+                    yield new Candidate(id, kind, "low", node.id() instanceof SymbolId sym && sym.lang().equals("java")
+                            ? "no direct calls, but declared in an anonymous class or closure; "
+                                    + "called through the type it implements or the callback it is passed as"
+                            : "no direct calls, but declared inside another function; may be called through a value "
+                                    + "it is passed or stored as");
                 }
                 if (poly == Poly.EXTERNAL_SUPERTYPE && implementable(node)) {
                     yield new Candidate(id, kind, "medium", "no direct calls; may implement a method of "
