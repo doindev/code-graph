@@ -267,7 +267,7 @@ final class QueryJobs implements AutoCloseable {
 
     private static void verifyReadReferences(Connection c,JsonNode request,Job job)throws SQLException{
         JsonNode scope=request.path("reusableScope");if(scope.path("vendor").asText().equals("oracle")){OracleReads.verifyReferences(job,c,request);return;}if(!scope.path("vendor").asText().equals("postgresql"))return;
-        if(request.path("readFunctions").asBoolean())try(PreparedStatement check=c.prepareStatement("SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='pg_catalog' AND p.oid>=16384 AND p.proname IN ('count','sum','avg','min','max','abs','lower','upper','length','char_length')")){
+        if(request.path("readFunctions").asBoolean())try(PreparedStatement check=c.prepareStatement("SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='pg_catalog' AND p.oid>=16384 AND p.proname IN ("+ReadQueries.functionNames("postgresql").stream().map(n->"'"+n.toLowerCase(Locale.ROOT)+"'").collect(java.util.stream.Collectors.joining(","))+")")){
             // Bootstrap built-ins use reserved OIDs below FirstNormalObjectId. A user-defined
             // overload in the system namespace must not inherit the built-in's permission.
             job.statement=check;check.setQueryTimeout(3);

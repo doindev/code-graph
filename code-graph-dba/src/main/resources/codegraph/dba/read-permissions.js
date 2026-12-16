@@ -1,5 +1,5 @@
 const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
-const describe=s=>s.level==='all'?'Every connection (this session)':[s.connectionName||s.connectionId,s.database,s.schema!==s.database?s.schema:null,s.object,s.level==='connection'?'all databases and schemas':s.level==='database'?'all schemas and tables':s.level==='schema'?'all tables and views':null].filter(Boolean).join(' / ');
+const describe=s=>s.level==='all'?'Every connection':[s.connectionName||s.connectionId,s.database,s.schema!==s.database?s.schema:null,s.object,s.level==='connection'?'all databases and schemas':s.level==='database'?'all schemas and tables':s.level==='schema'?'all tables and views':null].filter(Boolean).join(' / ');
 export function readGrantSummary(grant){return (grant.selectors||[]).map(describe).join('\n');}
 export function editReadGrant({api,identity,initial={},request=null,onSave}){
   return new Promise(resolve=>{

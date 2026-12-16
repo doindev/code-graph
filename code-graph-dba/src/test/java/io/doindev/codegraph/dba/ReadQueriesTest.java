@@ -27,9 +27,27 @@ class ReadQueriesTest {
             "WITH RECURSIVE x AS (SELECT 1 UNION ALL SELECT 1 FROM x) SELECT * FROM x",
             "WITH x AS (DELETE FROM items RETURNING *) SELECT * FROM x",
             "SELECT @secret","SELECT /*!50000 evil() */ 1","SELECT other.abs(1)","SELECT CAST(id AS customtype) FROM items",
-            "SELECT ROW_NUMBER() OVER () FROM items","SELECT * FROM app.public.items")){
+            "SELECT * FROM app.public.items","SELECT CAST(id AS regclass) FROM items","SELECT CAST(id AS VARCHAR(x)) FROM items","SELECT evil() OVER () FROM items",
+            "SELECT REPEAT('a', 1000000000)","SELECT LPAD('a', 1000000000, 'b')","SELECT IF(1=1, SLEEP(5), 0)")){
             assertThrows(IllegalArgumentException.class,()->ReadQueries.analyze(sql,ReusableOperationTest.scope("mysql")),sql);
         }
+    }
+    /** Read-only syntax real queries use (CTEs with casts, window functions, date functions, ||, derived tables). */
+    @Test void acceptsEverydayReadQueries(){
+        Map<String,List<String>> byVendor=Map.of(
+            "postgresql",List.of(
+                "WITH recent AS (SELECT o.id, o.total, CAST(o.created_at AS DATE) AS day FROM orders o WHERE o.created_at >= CURRENT_DATE - INTERVAL '7 days') SELECT day, COUNT(*), ROUND(SUM(total), 2) FROM recent GROUP BY day ORDER BY day",
+                "SELECT id, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS rn FROM orders",
+                "WITH a AS (SELECT customer_id, SUM(total) AS spent FROM orders GROUP BY customer_id), b AS (SELECT customer_id FROM a WHERE spent > 100) SELECT c.first_name || ' ' || c.last_name, EXTRACT(YEAR FROM c.created_at), c.id::text FROM customers c JOIN b ON b.customer_id = c.id",
+                "SELECT DATE_TRUNC('month', created_at) AS month, STRING_AGG(name, ', '), LAG(total, 1) OVER (ORDER BY id), COALESCE(note, '') FROM orders",
+                "SELECT * FROM (orders o JOIN customers c ON c.id = o.customer_id) WHERE o.id = ANY (SELECT order_id FROM refunds) AND o.paid IS TRUE"),
+            "mysql",List.of("WITH t AS (SELECT id, DATE_FORMAT(created_at, '%Y-%m') AS m FROM orders) SELECT m, COUNT(*) FROM t GROUP BY m","SELECT IFNULL(note, ''), IF(total > 10, 'big', 'small'), LEFT(name, 3) FROM orders"),
+            "oracle",List.of("WITH t AS (SELECT id, NVL(note, 'none') AS note, TO_CHAR(created_at, 'YYYY-MM') AS m FROM orders) SELECT m, COUNT(*) FROM t GROUP BY m","SELECT DECODE(status, 'A', 1, 0), TRUNC(created_at) FROM orders"),
+            "h2",List.of("WITH t AS (SELECT ID, YEAR(CREATED_AT) AS Y FROM ORDERS) SELECT Y, COUNT(*) FROM t GROUP BY Y"));
+        byVendor.forEach((vendor,list)->{for(String sql:list)assertDoesNotThrow(()->ReadQueries.analyze(sql,ReusableOperationTest.scope(vendor)),vendor+": "+sql);});
+        // PostgreSQL calls resolve to pg_catalog; SQL keywords (COALESCE, NULLIF, GREATEST, LEAST) stay as written.
+        String pg=ReadQueries.analyze("SELECT DATE_TRUNC('day', created_at), COALESCE(a, b) FROM orders",ReusableOperationTest.scope("postgresql")).sql();
+        assertTrue(pg.contains("pg_catalog.date_trunc(")&&pg.contains("COALESCE("),pg);
     }
     @Test void quotedNamesCrossSchemasAndAliases(){
         var mysql=ReadQueries.analyze("SELECT a.id FROM app.items a JOIN other.items b ON a.id=b.id",ReusableOperationTest.scope("mysql"));

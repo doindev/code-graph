@@ -23,7 +23,7 @@ final class ApprovalQueue implements AutoCloseable {
     private IntSupplier otherCount=()->0;
     static final class Request{
         final ObjectNode value;final String principal;final AutoCloseable hold;String state="awaiting_approval",jobId="";boolean released,admitted;
-        String mcpSession,policyId,modeId; ObjectNode target; StatementSafety.Reach reach; StatementSafety.Verdict safety; ReadQueries.Analysis readAnalysis; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
+        String mcpSession,policyId,modeId; ObjectNode target; StatementSafety.Reach reach; StatementSafety.Verdict safety; ReadQueries.Analysis readAnalysis; List<ReadQueries.Analysis> readUnits; ArrayNode readProof; ObjectNode scope; ReusableOperation.Result operation;
         List<UnitCover> unitCover;
         Request(ObjectNode v,String p,AutoCloseable h){value=v;principal=p;hold=h;}
         synchronized void release(){if(!released){released=true;try{hold.close();}catch(Exception ignored){}}}
@@ -92,10 +92,15 @@ final class ApprovalQueue implements AutoCloseable {
         boolean verifiedRead=false;try{SqlReadGuard.validate(sql);verifiedRead=Set.of("postgresql","h2","mysql","mariadb").contains(p.path("templateId").asText());}catch(IllegalArgumentException ignored){}value.put("eligiblePersistentRead",verifiedRead).put("readCapability","query");
         value.put("scopeNotice","Standalone connection: use the saved connection's configured database and schema. No project is required. Review every referenced target; qualified SQL and routines may affect other objects allowed by the database account.");
         value.put("transactionNotice","Rollback depends on the database and statement. DDL, explicit commits, routines and external effects may commit independently. Unknown outcomes are never automatically replayed.");
-        ReadQueries.Analysis readAnalysis=null;
+        ReadQueries.Analysis readAnalysis=null;List<ReadQueries.Analysis> readUnits=null;String notVerified=null;
         ObjectNode readChoice=value.putObject("selectPermission").put("eligible",false);
         if(!forceExactReview)try{
-            try{readAnalysis=ReadQueries.analyze(sql,permissionScope);}catch(IllegalArgumentException unsupported){try{readAnalysis=ReadQueries.inspection(sql,permissionScope);}catch(IllegalArgumentException notInspection){throw unsupported;}}
+            try{readAnalysis=ReadQueries.analyze(sql,permissionScope);}catch(IllegalArgumentException unsupported){try{readAnalysis=ReadQueries.inspection(sql,permissionScope);}catch(IllegalArgumentException notInspection){
+                // A script made only of SELECTs is offered the same SELECT permissions; each statement is verified on its own.
+                readUnits=scriptReads(sql,permissionScope,parameters.size());if(readUnits==null)throw unsupported;
+                Set<ReadQueries.Relation> all=new LinkedHashSet<>();boolean functions=false;for(var u:readUnits){all.addAll(u.relations());functions|=u.functions();}
+                readAnalysis=new ReadQueries.Analysis(null,List.copyOf(all),functions);
+            }}
             readChoice.put("eligible",mcpSession!=null&&reusable.sessions.alive(mcpSession,principal));
             readChoice.put("reason",readChoice.path("eligible").asBoolean()?"Read-only SELECTs and metadata within your chosen targets":"SELECT permissions require an active MCP session; Allow once remains available");value.put("mutation",false);
             ArrayNode defaults=readChoice.putArray("selectors");
@@ -106,23 +111,23 @@ final class ApprovalQueue implements AutoCloseable {
             if(defaults.isEmpty()){
                 ObjectNode d=defaults.addObject().put("connectionId",permissionScope.path("connectionId").asText()).put("level","schema").put("database",permissionScope.path("database").asText()).put("schema",permissionScope.path("schema").asText());
             }
-        }catch(IllegalArgumentException unsupported){readChoice.put("reason",unsupported.getMessage());}
+        }catch(IllegalArgumentException unsupported){readChoice.put("reason",unsupported.getMessage());if(onlySelects(sql,permissionScope))notVerified=unsupported.getMessage();}
         ObjectNode matched=forceExactReview||agents.authorization.automatic?null:reusable.match(principal,mcpSession,value,permissionScope,operation);
         List<UnitCover> unitCover=null;
-        ArrayNode readProof=readAnalysis==null||forceExactReview||agents.authorization.automatic?null:
+        ArrayNode readProof=readAnalysis==null||readUnits!=null||forceExactReview||agents.authorization.automatic?null:
             reads.match(principal,mcpSession,permissionScope,readAnalysis.relations());
         if(!forceExactReview&&!agents.authorization.automatic&&matched==null&&readProof==null&&parameters.isEmpty()){
             unitCover=coverUnits(principal,mcpSession,value,permissionScope,sql);
             if(unitCover==null){ArrayNode coverage=statementCoverage(principal,mcpSession,value,permissionScope,sql);if(coverage.size()>1)value.set("statementCoverage",coverage);}
         }
         boolean prod="PROD".equals(value.path("environment").asText());
-        value.set("allowChoices",forceExactReview?ApprovalChoices.once():ApprovalChoices.allow(operation,live,readAnalysis,permissionScope,p.path("name").asText(),prod,safety!=null&&safety.read()));
+        value.set("allowChoices",forceExactReview?ApprovalChoices.once():ApprovalChoices.allow(operation,live,readAnalysis,permissionScope,p.path("name").asText(),prod,safety!=null&&safety.read(),notVerified));
         // Explicit rules first; then Full Access; then Assisted Approvals for verified reads.
         boolean ruled=matched!=null||readProof!=null||unitCover!=null;
         ObjectNode full=ruled||safety==null?null:modes.covering(principal,mcpSession,target,reach,ApprovalModes.FULL,false);
         ObjectNode assisted=ruled||full!=null||safety==null||!safety.read()?null:modes.covering(principal,mcpSession,target,reach,ApprovalModes.ASSISTED,false);
         if(requireReusableRead&&!agents.authorization.automatic&&full==null&&assisted==null&&(matched==null&&readProof==null))throw new SecurityException("No reusable read permission matches; enable an approval channel to review this request");
-        Request r=new Request(value,principal,()->{});r.mcpSession=mcpSession;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;if(safety!=null){r.target=target;r.reach=reach;r.safety=safety;}if(initialize!=null)initialize.accept(r);
+        Request r=new Request(value,principal,()->{});r.mcpSession=mcpSession;r.scope=permissionScope;r.operation=operation;r.readAnalysis=readAnalysis;r.readUnits=readUnits;if(safety!=null){r.target=target;r.reach=reach;r.safety=safety;}if(initialize!=null)initialize.accept(r);
         hash=Hashes.hash(hash);value.put("requestHash",hash);
         String duplicate;try{duplicate=ledger.lookup(principal,mcpSession,requestId,hash);}catch(RuntimeException invalid){r.release();throw invalid;}
         if(duplicate!=null){r.release();Request previous=requests.get(duplicate);if(previous==null)throw new IllegalArgumentException("Request result expired; operation will not be replayed (request "+duplicate+")");return status(previous,false);}
@@ -166,6 +171,22 @@ final class ApprovalQueue implements AutoCloseable {
      * including a mix of the two, goes to the approval prompt. The statements checked here are exactly the
      * statements executed: QueryJobs runs scriptUnits instead of re-splitting the SQL.
      */
+    /** Each statement of a script that is made only of verified SELECTs, or null when this is not a multi-statement script. */
+    private static List<ReadQueries.Analysis> scriptReads(String sql,ObjectNode scope,int parameters){
+        List<SqlScript.Unit> units;
+        try{units=SqlScript.extract(sql,scope.path("vendor").asText(""));}catch(RuntimeException unsplittable){return null;}
+        if(units.size()<2)return null;
+        if(parameters>0)throw new IllegalArgumentException("Scripts with bound parameters require one-time review");
+        List<ReadQueries.Analysis> out=new ArrayList<>();
+        for(SqlScript.Unit unit:units)try{out.add(ReadQueries.analyze(unit.sql(),scope));}catch(IllegalArgumentException e){throw new IllegalArgumentException("Statement "+unit.index()+": "+e.getMessage());}
+        return out;
+    }
+    private static final java.util.regex.Pattern SELECT_START=java.util.regex.Pattern.compile("(?is)^(?:\\s|--[^\\n]*\\n|/\\*.*?\\*/|\\()*(SELECT|WITH)\\b.*");
+    /** Whether every statement starts as a SELECT (or WITH ... SELECT): the SELECT rows are then shown, disabled when not verified. */
+    private static boolean onlySelects(String sql,ObjectNode scope){
+        try{List<SqlScript.Unit> units=SqlScript.extract(sql,scope.path("vendor").asText(""));return !units.isEmpty()&&units.stream().allMatch(u->SELECT_START.matcher(u.sql()).matches());}
+        catch(RuntimeException unsplittable){return SELECT_START.matcher(sql).matches();}
+    }
     private List<UnitCover> coverUnits(String principal,String mcpSession,ObjectNode value,ObjectNode scope,String sql){
         List<SqlScript.Unit> units;
         try{units=SqlScript.extract(sql,scope.path("vendor").asText(""));}catch(RuntimeException unsplittable){return null;}
@@ -173,7 +194,7 @@ final class ApprovalQueue implements AutoCloseable {
         List<UnitCover> selects=new ArrayList<>();
         for(SqlScript.Unit unit:units){
             try{
-                ReadQueries.Analysis a=ReadQueries.analyze(unit.sql(),scope);if(a.functions())break;
+                ReadQueries.Analysis a=ReadQueries.analyze(unit.sql(),scope);
                 ArrayNode proof=reads.match(principal,mcpSession,scope,a.relations());if(proof==null)break;
                 selects.add(new UnitCover(unit.sql(),null,null,null,null,proof,a));
             }catch(IllegalArgumentException notCoveredRead){break;}
@@ -213,7 +234,7 @@ final class ApprovalQueue implements AutoCloseable {
             ArrayNode proof=Profiles.JSON.createArrayNode(),relations=Profiles.JSON.createArrayNode();
             for(UnitCover u:cover){proof.addAll(u.readProof());relations.addAll(u.read().json());units.add(u.read().sql());reads.used(r.principal,u.readProof(),"select_or_metadata");}
             r.value.put("readSession",r.mcpSession);r.value.set("readPermissionProof",proof);r.value.set("reusableScope",r.scope.deepCopy());
-            r.value.put("reusableRead",true).put("readFunctions",false).put("authorizationReason","Every statement is a SELECT within your SELECT permissions");r.value.set("readRelations",relations);
+            r.value.put("reusableRead",true).put("readFunctions",cover.stream().anyMatch(u->u.read().functions())).put("authorizationReason","Every statement is a SELECT within your SELECT permissions");r.value.set("readRelations",relations);
         }else{
             boolean readOnly=true;for(UnitCover u:cover){units.add(u.sql());readOnly&=u.operation().readOnly();}
             boolean exactOnly=cover.stream().allMatch(u->"exact".equals(u.match()));
@@ -281,6 +302,12 @@ final class ApprovalQueue implements AutoCloseable {
             if(!acknowledged||r.readAnalysis==null||!r.value.path("selectPermission").path("eligible").asBoolean())throw new IllegalArgumentException("This request is not eligible for SELECT permissions");
             validate(r);ObjectNode prepared=reads.prepare(r.principal,r.mcpSession,options.path("readGrant"),null,null);
             List<ObjectNode> candidates=new ArrayList<>(reads.active(r.principal,r.mcpSession,r.scope));candidates.add(prepared);
+            if(r.readUnits!=null){
+                // A script of SELECTs: the new permission (with any existing ones) must cover every statement.
+                List<UnitCover> cover=new ArrayList<>();
+                for(var u:r.readUnits){ArrayNode proof=reads.match(candidates,r.scope,u.relations());if(proof==null)throw new IllegalArgumentException("The selected permission does not cover every statement in this script");cover.add(new UnitCover(u.sql(),null,null,null,null,proof,u));}
+                reads.save(session,prepared,null);useScriptCover(r,cover);record(r,"authorized_select_permission",session);submit(r,session);return status(r,true);
+            }
             ArrayNode proof=reads.match(candidates,r.scope,r.readAnalysis.relations());
             if(proof==null)throw new IllegalArgumentException("The selected permission does not cover every referenced object");
             reads.save(session,prepared,null);useReadPolicy(r,proof);record(r,"authorized_select_permission",session);submit(r,session);return status(r,true);

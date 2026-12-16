@@ -14,14 +14,63 @@ final class ReadQueries {
     static final Set<String> VENDORS=Set.of("postgresql","mysql","mariadb","oracle","h2");
     /** Engines whose unquoted identifiers fold to upper case. */
     private static final Set<String> UPPER=Set.of("oracle","h2");
-    private static final Set<String> FUNCTIONS=Set.of("COUNT","SUM","AVG","MIN","MAX","COALESCE","NULLIF","ABS","LOWER","UPPER","LENGTH","CHAR_LENGTH");
+    /**
+     * Built-in, side-effect-free functions a verified read may call, with their argument counts (max -1 = any).
+     * Everything else (user functions, file/network/sleep/sequence functions, string builders that can allocate
+     * without bound such as REPEAT or LPAD) needs one-time review. Unqualified built-in names cannot be shadowed:
+     * PostgreSQL calls are rewritten to pg_catalog and run with search_path = pg_catalog, and PostgreSQL and
+     * Oracle check before running that no custom function or synonym uses one of these names.
+     */
+    private static final Map<String,int[]> COMMON=Map.ofEntries(
+        Map.entry("COUNT",new int[]{1,1}),Map.entry("SUM",new int[]{1,1}),Map.entry("AVG",new int[]{1,1}),Map.entry("MIN",new int[]{1,1}),Map.entry("MAX",new int[]{1,1}),
+        Map.entry("COALESCE",new int[]{1,-1}),Map.entry("NULLIF",new int[]{2,2}),Map.entry("GREATEST",new int[]{1,-1}),Map.entry("LEAST",new int[]{1,-1}),
+        Map.entry("ABS",new int[]{1,1}),Map.entry("ROUND",new int[]{1,2}),Map.entry("FLOOR",new int[]{1,1}),Map.entry("CEIL",new int[]{1,1}),Map.entry("MOD",new int[]{2,2}),
+        Map.entry("POWER",new int[]{2,2}),Map.entry("SQRT",new int[]{1,1}),Map.entry("SIGN",new int[]{1,1}),Map.entry("STDDEV",new int[]{1,1}),Map.entry("VARIANCE",new int[]{1,1}),
+        Map.entry("LOWER",new int[]{1,1}),Map.entry("UPPER",new int[]{1,1}),Map.entry("LENGTH",new int[]{1,1}),Map.entry("LTRIM",new int[]{1,2}),Map.entry("RTRIM",new int[]{1,2}),
+        Map.entry("REPLACE",new int[]{2,3}),Map.entry("SUBSTR",new int[]{2,3}),Map.entry("CONCAT",new int[]{1,-1}));
+    private static final Map<String,Map<String,int[]>> VENDOR_FUNCTIONS=Map.of(
+        "postgresql",Map.ofEntries(Map.entry("CHAR_LENGTH",new int[]{1,1}),Map.entry("CEILING",new int[]{1,1}),Map.entry("SUBSTRING",new int[]{2,3}),Map.entry("TRUNC",new int[]{1,2}),
+            Map.entry("DATE_TRUNC",new int[]{2,3}),Map.entry("DATE_PART",new int[]{2,2}),Map.entry("TO_CHAR",new int[]{2,2}),Map.entry("TO_DATE",new int[]{2,2}),Map.entry("TO_NUMBER",new int[]{2,2}),
+            Map.entry("TO_TIMESTAMP",new int[]{1,2}),Map.entry("NOW",new int[]{0,0}),Map.entry("STRING_AGG",new int[]{2,2}),Map.entry("ARRAY_AGG",new int[]{1,1}),Map.entry("BOOL_AND",new int[]{1,1}),
+            Map.entry("BOOL_OR",new int[]{1,1}),Map.entry("AGE",new int[]{1,2}),Map.entry("LEFT",new int[]{2,2}),Map.entry("RIGHT",new int[]{2,2}),Map.entry("INITCAP",new int[]{1,1}),
+            Map.entry("SPLIT_PART",new int[]{3,3}),Map.entry("STRPOS",new int[]{2,2}),Map.entry("BTRIM",new int[]{1,2})),
+        "mysql",mysql(),"mariadb",mysql(),
+        "oracle",Map.ofEntries(Map.entry("CONCAT",new int[]{2,2}),Map.entry("NVL",new int[]{2,2}),Map.entry("NVL2",new int[]{3,3}),Map.entry("DECODE",new int[]{3,-1}),Map.entry("TO_CHAR",new int[]{1,3}),
+            Map.entry("TO_DATE",new int[]{1,3}),Map.entry("TO_NUMBER",new int[]{1,3}),Map.entry("TRUNC",new int[]{1,2}),Map.entry("INSTR",new int[]{2,4}),Map.entry("INITCAP",new int[]{1,1}),
+            Map.entry("ADD_MONTHS",new int[]{2,2}),Map.entry("MONTHS_BETWEEN",new int[]{2,2}),Map.entry("LAST_DAY",new int[]{1,1})),
+        "h2",Map.ofEntries(Map.entry("CHAR_LENGTH",new int[]{1,1}),Map.entry("CEILING",new int[]{1,1}),Map.entry("SUBSTRING",new int[]{2,3}),Map.entry("IFNULL",new int[]{2,2}),Map.entry("NVL",new int[]{2,2}),
+            Map.entry("LEFT",new int[]{2,2}),Map.entry("RIGHT",new int[]{2,2}),Map.entry("TRUNC",new int[]{1,2}),Map.entry("TO_CHAR",new int[]{1,3}),Map.entry("DATE_TRUNC",new int[]{2,2}),
+            Map.entry("YEAR",new int[]{1,1}),Map.entry("MONTH",new int[]{1,1}),Map.entry("DAY",new int[]{1,1})));
+    private static Map<String,int[]> mysql(){
+        return Map.ofEntries(Map.entry("CHAR_LENGTH",new int[]{1,1}),Map.entry("CEILING",new int[]{1,1}),Map.entry("SUBSTRING",new int[]{2,3}),Map.entry("IFNULL",new int[]{2,2}),Map.entry("IF",new int[]{3,3}),
+            Map.entry("DATE_FORMAT",new int[]{2,2}),Map.entry("DATE",new int[]{1,1}),Map.entry("YEAR",new int[]{1,1}),Map.entry("MONTH",new int[]{1,1}),Map.entry("DAY",new int[]{1,1}),
+            Map.entry("NOW",new int[]{0,0}),Map.entry("CURDATE",new int[]{0,0}),Map.entry("DATEDIFF",new int[]{2,2}),Map.entry("LEFT",new int[]{2,2}),Map.entry("RIGHT",new int[]{2,2}),
+            Map.entry("STR_TO_DATE",new int[]{2,2}),Map.entry("LOCATE",new int[]{2,3}),Map.entry("INSTR",new int[]{2,2}),Map.entry("TRUNCATE",new int[]{2,2}));
+    }
+    /** Window functions (OVER ...); aggregates above may also be used as window functions. */
+    private static final Set<String> WINDOW=Set.of("ROW_NUMBER","RANK","DENSE_RANK","NTILE","LAG","LEAD","FIRST_VALUE","LAST_VALUE","CUME_DIST","PERCENT_RANK");
+    /** PostgreSQL spells these as SQL syntax, not pg_catalog functions; they are never rewritten. */
+    private static final Set<String> KEYWORD_FUNCTIONS=Set.of("COALESCE","NULLIF","GREATEST","LEAST");
+    /** Built-in scalar types a verified read may cast to (with numeric length/precision arguments only). */
+    private static final Set<String> CAST_TYPES=Set.of("INT","INTEGER","BIGINT","SMALLINT","INT2","INT4","INT8","NUMERIC","DECIMAL","NUMBER","REAL","FLOAT","FLOAT4","FLOAT8",
+        "DOUBLE","DOUBLE PRECISION","VARCHAR","VARCHAR2","CHAR","CHARACTER","CHARACTER VARYING","TEXT","DATE","TIME","TIMESTAMP","TIMESTAMPTZ","TIMESTAMP WITH TIME ZONE",
+        "TIMESTAMP WITHOUT TIME ZONE","BOOLEAN","BOOL","SIGNED","UNSIGNED","SIGNED INTEGER","UNSIGNED INTEGER","INTERVAL");
+    private static final Set<String> TIME_KEYS=Set.of("CURRENT_DATE","CURRENT_TIMESTAMP","CURRENT_TIME","LOCALTIME","LOCALTIMESTAMP","SYSDATE","SYSTIMESTAMP");
+    static Map<String,int[]> functions(String vendor){Map<String,int[]> all=new HashMap<>(COMMON);all.putAll(VENDOR_FUNCTIONS.getOrDefault(vendor,Map.of()));return all;}
+    /** Every function name a verified read on this engine may call, for the database-side shadowing checks. */
+    static Set<String> functionNames(String vendor){Set<String> names=new TreeSet<>(functions(vendor).keySet());names.addAll(WINDOW);names.removeAll(KEYWORD_FUNCTIONS);return names;}
     private static final Set<String> NODES=Set.of("PlainSelect","Values","SelectItem","ParenthesedSelect","SetOperationList","UnionOp",
         "Table","Column","Database","Alias","LongValue","DoubleValue","StringValue","NullValue","BooleanValue","JdbcParameter",
         "AllColumns","AllTableColumns","Join","OrderByElement","Limit","Offset","Fetch","Distinct","GroupByElement","Function",
         "CaseExpression","WhenClause","EqualsTo","NotEqualsTo","GreaterThan","GreaterThanEquals","MinorThan","MinorThanEquals",
         "AndExpression","OrExpression","NotExpression","Between","InExpression","IsNullExpression","LikeExpression","Addition",
         "Subtraction","Multiplication","Division","Modulo","SignedExpression","ExistsExpression","ParenthesedExpressionList",
-        "ExpressionList","DateValue","TimeValue","TimestampValue");
+        "ExpressionList","DateValue","TimeValue","TimestampValue",
+        // Read-only syntax real queries use: casts to built-in types, ||, window functions, date/time keywords and
+        // extraction, intervals, TRIM, IS TRUE/FALSE, = ANY (subquery), and parenthesised joins.
+        "CastExpression","ColDataType","Concat","AnalyticExpression","WindowDefinition","OrderByClause","PartitionByClause","WindowElement",
+        "WindowOffset","WindowRange","TimeKeyExpression","ExtractExpression","IntervalExpression","TrimFunction","IsBooleanExpression",
+        "AnyComparisonExpression","ParenthesedFromItem");
     record Relation(String database,String schema,String object) {
         ObjectNode json(){return Profiles.JSON.createObjectNode().put("database",database).put("schema",schema).put("object",object);}
     }
@@ -113,13 +162,32 @@ final class ReadQueries {
             if(value instanceof Function f){
                 String name=f.getName();String canonical=name.toUpperCase(Locale.ROOT);
                 if(canonical.startsWith("PG_CATALOG.")&&vendor.equals("postgresql"))canonical=canonical.substring(11);
-                if(!FUNCTIONS.contains(canonical)||vendor.equals("oracle")&&canonical.equals("CHAR_LENGTH"))throw new IllegalArgumentException("Unverified function requires one-time review: "+name);
+                int[] arity=functions(vendor).get(canonical);
+                if(arity==null)throw new IllegalArgumentException("Unverified function requires one-time review: "+name);
                 int arguments=f.getParameters()==null?0:f.getParameters().size();
-                if(canonical.equals("COALESCE")?arguments<1:canonical.equals("NULLIF")?arguments!=2:arguments!=1)
-                    throw new IllegalArgumentException("Unverified function signature requires one-time review: "+name);
+                if(arguments<arity[0]||arity[1]>=0&&arguments>arity[1])throw new IllegalArgumentException("Unverified function signature requires one-time review: "+name);
                 functions=true;
-                if(vendor.equals("postgresql")&&!Set.of("COALESCE","NULLIF").contains(canonical))f.setName(List.of("pg_catalog",canonical.toLowerCase(Locale.ROOT)));
+                if(vendor.equals("postgresql")&&!KEYWORD_FUNCTIONS.contains(canonical))f.setName(List.of("pg_catalog",canonical.toLowerCase(Locale.ROOT)));
             }
+            if(value instanceof net.sf.jsqlparser.expression.AnalyticExpression a){
+                String canonical=Objects.toString(a.getName(),"").toUpperCase(Locale.ROOT);
+                if(!WINDOW.contains(canonical)&&!functions(vendor).containsKey(canonical))throw new IllegalArgumentException("Unverified window function requires one-time review: "+a.getName());
+                if(a.getKeep()!=null)throw new IllegalArgumentException("KEEP clauses require one-time review");
+                functions=true;
+            }
+            if(value instanceof net.sf.jsqlparser.expression.CastExpression cast){
+                // The parser may keep the length in the type name ("VARCHAR (10)"); split it off and require plain numbers.
+                var t=cast.getColDataType();String raw=t==null?"":Objects.toString(t.getDataType(),"").toUpperCase(Locale.ROOT).replaceAll("\\s+"," ").trim();
+                var sized=java.util.regex.Pattern.compile("^([A-Z][A-Z0-9 ]*?)\\s*(?:\\(([^()]*)\\))?$").matcher(raw);
+                String typeName=sized.matches()?sized.group(1).trim():raw;List<String> arguments=new ArrayList<>();
+                if(sized.matches()&&sized.group(2)!=null)arguments.addAll(List.of(sized.group(2).split(",",-1)));
+                if(t!=null&&t.getArgumentsStringList()!=null)arguments.addAll(t.getArgumentsStringList());
+                if(!sized.matches()||!CAST_TYPES.contains(typeName)||arguments.stream().anyMatch(arg->!arg.trim().matches("\\d{1,4}")))
+                    throw new IllegalArgumentException("Casts to "+(typeName.isEmpty()?"this type":typeName)+" require one-time review");
+                functions=true; // pins PostgreSQL's search_path so the type and cast resolve to built-ins
+            }
+            if(value instanceof net.sf.jsqlparser.expression.TimeKeyExpression key&&!TIME_KEYS.contains(Objects.toString(key.getStringValue(),"").toUpperCase(Locale.ROOT).replaceAll("\\(\\d*\\)$","")))
+                throw new IllegalArgumentException("Unverified keyword requires one-time review: "+key.getStringValue());
             for(Class<?> c=type;c!=null&&c.getPackageName().startsWith("net.sf.jsqlparser");c=c.getSuperclass()){
                 if(c.getSimpleName().equals("ASTNodeAccessImpl"))break;
                 for(var field:c.getDeclaredFields()){

@@ -91,11 +91,18 @@ class StatementSafetyTest {
         for (JsonNode c : ApprovalChoices.allow(op, true, read, scope, "orders", false, true)) ids.add(c.path("id").asText());
         assertEquals(List.of("once", "exact:session", "exact:always", "similar:session", "similar:always", "select:object:session", "select:schema:session",
                 "select:database:session", "select:connection:session", "select:all:session", "select:object:always", "select:schema:always", "select:database:always",
-                "select:connection:always", "select:custom"), ids);
+                "select:connection:always", "select:all:always", "select:custom"), ids);
         var write = ReusableOperation.classify("DELETE FROM items", scope);
         var choices = ApprovalChoices.allow(write, true, null, scope, "orders", true, false);
         for (JsonNode c : choices) assertFalse(c.path("id").asText().startsWith("select:"), c.toString());
         assertTrue(ApprovalChoices.find(wrap(choices), "exact:always").path("confirm").asText().contains("PROD"), "a write rule on PROD needs confirmation");
+        // A SELECT that is not verified still lists the SELECT rows, disabled, with the reason.
+        var unverified = ApprovalChoices.allow(op, true, null, scope, "orders", false, false, "Unverified function requires one-time review: evil");
+        JsonNode schemaRow = null;
+        for (JsonNode c : unverified) if (c.path("id").asText().equals("select:all:always")) schemaRow = c;
+        assertNotNull(schemaRow, unverified.toString());
+        assertFalse(schemaRow.path("enabled").asBoolean());
+        assertTrue(schemaRow.path("reason").asText().contains("evil"), schemaRow.toString());
         var offline = ApprovalChoices.allow(op, false, read, scope, "orders", false, true);
         assertThrows(IllegalArgumentException.class, () -> ApprovalChoices.find(wrap(offline), "select:schema:session"), "no rules without a live session");
         assertEquals("once", ApprovalChoices.find(wrap(offline), "once").path("id").asText());

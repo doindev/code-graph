@@ -29,7 +29,8 @@ class StatementSafetyInjectionTest {
             "SELECT 1； DROP TABLE items", "SELECT 1 FROM items; DROP TABLE items", "SELECT 1", "SELECT 1\u0000; DROP TABLE items",
             "SELECT 1\u000B", "ＳＥＬＥＣＴ 1", "SELECT 1 FROM ıtems",
             // Encodings that build names or values
-            "SELECT 0x44524f50", "SELECT CHAR(68,82,79,80)", "SELECT CONCAT('DR','OP')", "SELECT CHR(68)||CHR(82)", "SELECT UNHEX('41')",
+            // (A plain SELECT CONCAT('DR','OP') only returns text: nothing in the verified grammar can execute a string.)
+            "SELECT 0x44524f50", "SELECT CHAR(68,82,79,80)", "SELECT CHR(68)||CHR(82)", "SELECT UNHEX('41')", "SELECT CONCAT('DR','OP') FROM dblink('x','y') AS t(a text)",
             // Side-effect functions and data access outside the target
             "SELECT 1 UNION SELECT pg_read_file('/etc/passwd')", "SELECT * FROM items UNION ALL SELECT LOAD_FILE('/etc/passwd'), 2",
             "SELECT * FROM dblink('host=evil', 'SELECT 1') AS t(a int)", "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'SELECT 1')",

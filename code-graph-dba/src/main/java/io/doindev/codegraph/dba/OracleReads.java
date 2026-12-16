@@ -18,7 +18,8 @@ final class OracleReads {
         if(request.has("readCatalog"))return; // Fixed SYS catalog reads are validated and filtered separately.
         JsonNode scope=request.path("reusableScope");
         if(request.path("readFunctions").asBoolean()){
-            String names="('COUNT','SUM','AVG','MIN','MAX','COALESCE','NULLIF','ABS','LOWER','UPPER','LENGTH')";
+            // Every function name a verified Oracle read may call: a schema function or synonym with one of these names would shadow the built-in.
+            String names="("+ReadQueries.functionNames("oracle").stream().map(n->"'"+n+"'").collect(java.util.stream.Collectors.joining(","))+")";
             String sql="SELECT 1 FROM SYS.ALL_PROCEDURES WHERE OWNER=? AND OBJECT_NAME IN "+names+" UNION ALL SELECT 1 FROM SYS.ALL_SYNONYMS WHERE OWNER IN (?, 'PUBLIC') AND SYNONYM_NAME IN "+names;
             try(PreparedStatement st=c.prepareStatement(sql)){
                 job.statement=st;st.setQueryTimeout(job.remainingSeconds());st.setMaxRows(1);st.setString(1,scope.path("schema").asText());st.setString(2,scope.path("schema").asText());
